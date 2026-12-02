@@ -51,8 +51,8 @@ test("Requires at least, Tested up to, and Stable tag headers", () => {
 		"Tested up to must be 7.2",
 	);
 	assert(
-		readmeContent.includes("Stable tag: 0.1.10"),
-		"Stable tag must be 0.1.10",
+		readmeContent.includes("Stable tag: 0.1.11"),
+		"Stable tag must be 0.1.11",
 	);
 	assert(
 		readmeContent.includes("License: GPLv2 or later"),
@@ -354,14 +354,14 @@ console.log(
 	"\n🛡️ Section 4b: WordPress 7.2, PHP 8.6 & Plugin Check (PCP) Compliance",
 );
 
-test("Plugin version matches Stable tag 0.1.10", () => {
+test("Plugin version matches Stable tag 0.1.11", () => {
 	assert(
-		phpContent.includes("Version:           0.1.10"),
-		"Plugin header Version must be 0.1.10",
+		phpContent.includes("Version:           0.1.11"),
+		"Plugin header Version must be 0.1.11",
 	);
 	assert(
-		phpContent.includes("const VERSION = '0.1.10';"),
-		"Class VERSION constant must be 0.1.10",
+		phpContent.includes("const VERSION = '0.1.11';"),
+		"Class VERSION constant must be 0.1.11",
 	);
 });
 
@@ -418,6 +418,23 @@ test("Zero PHP 8.6 deprecated function usage (mb_ereg, mb_split, is_integer, is_
 		!/\b(mb_ereg|mb_split|is_integer|is_double|is_long)\s*\(/.test(phpContent),
 		"Found PHP 8.6 deprecated function call",
 	);
+});
+
+test("Adaptive Threat Shield, Anti-Spoof, CLI Scrapers & Quarantine Engine present", () => {
+	for (const sig of [
+		"duckassistbot",
+		"claude-user",
+		"perplexity-user",
+		"meta-externalfetcher",
+		"python-requests",
+		"sqlmap",
+		"apay_threat_shield",
+		"apay_anti_spoof",
+		"apay_threat_capture_log",
+		"APAY_THREAT_CAPTURED",
+	]) {
+		assert(phpContent.includes(sig), `Missing threat shield signature: ${sig}`);
+	}
 });
 
 console.log("\n📦 Section 5: ZIP Archive Structure & Parity");

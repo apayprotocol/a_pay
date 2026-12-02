@@ -22,6 +22,7 @@ from .nonce_store import BaseNonceStore, SlidingWindowNonceStore
 from .relayer import ClaimJournal, ClaimRecord
 from .session import SessionManager
 from .solvency import AllowAllSolvencyValidator, BaseSolvencyValidator
+from .threat_shield import ThreatAssessment, ThreatShield
 from .wallet import DEFAULT_CHAIN_ID, DEFAULT_ROUTER_ADDRESS, AgentWallet
 
 
@@ -48,6 +49,8 @@ class ProxyGate:
         solvency_validator: BaseSolvencyValidator | None = None,
         session_manager: SessionManager | None = None,
         channel_validator: ChannelReceiverValidator | None = None,
+        ai_bots_only: bool = False,
+        threat_shield: ThreatShield | bool = True,
     ):
         self.target_url = target_url.rstrip("/")
         self.receiver_wallet = receiver_wallet.lower()
@@ -85,9 +88,64 @@ class ProxyGate:
             chain_id=self.chain_id,
             router_address=self.router_address,
         )
+        self.ai_bots_only = ai_bots_only
+        if isinstance(threat_shield, ThreatShield):
+            self.threat_shield: ThreatShield | None = threat_shield
+        elif threat_shield:
+            self.threat_shield = ThreatShield()
+        else:
+            self.threat_shield = None
         self.http_client = httpx.AsyncClient(timeout=30.0)
 
+    @staticmethod
+    def _extract_client_ip(request: Request) -> str:
+        xff = request.headers.get("x-forwarded-for", "")
+        if xff:
+            return xff.split(",")[0].strip() or "unknown"
+        if request.client and request.client.host:
+            return request.client.host
+        return "unknown"
+
+    @staticmethod
+    def _threat_response(assessment: ThreatAssessment) -> JSONResponse:
+        return JSONResponse(
+            {
+                "status": assessment.status_code,
+                "error": "Threat Captured by A-Pay Shield",
+                "event": "APAY_THREAT_CAPTURED",
+                "incident_id": assessment.event.incident_id if assessment.event else None,
+                "category": assessment.category,
+                "severity": assessment.severity,
+                "signals": assessment.signals,
+            },
+            status_code=assessment.status_code,
+            headers=assessment.to_headers(),
+        )
+
     async def handle_request(self, request: Request) -> Response:
+        client_ip = self._extract_client_ip(request)
+        threat_assessment: ThreatAssessment | None = None
+        if self.threat_shield is not None:
+            threat_assessment = self.threat_shield.inspect_request(
+                method=request.method,
+                path=request.url.path,
+                query=str(request.url.query),
+                headers=request.headers,
+                client_ip=client_ip,
+            )
+            if threat_assessment.action in ("blocked_403", "throttled_429"):
+                return self._threat_response(threat_assessment)
+            if (
+                self.ai_bots_only
+                and threat_assessment.action == "allow"
+                and not request.headers.get("X-APay-Test")
+            ):
+                return await self._forward_request(
+                    request,
+                    payer="human-free-access",
+                    claim_id="human_passthrough",
+                )
+
         auth_header = request.headers.get("Authorization", "")
 
         # 0a. 1-RTT Cumulative State Channel Voucher Handler
@@ -235,6 +293,8 @@ class ProxyGate:
                         },
                     },
                 }
+                if threat_assessment is not None:
+                    headers.update(threat_assessment.to_headers())
                 return JSONResponse(content=body, status_code=402, headers=headers)
 
             headers = {
@@ -325,6 +385,8 @@ class ProxyGate:
                     },
                 },
             }
+            if threat_assessment is not None:
+                headers.update(threat_assessment.to_headers())
             return JSONResponse(content=body, status_code=402, headers=headers)
 
         # 2. Parse authorization: APay eip712:<sig>:<payer>:<nonce>:<amount> or APay sig:...
@@ -334,6 +396,8 @@ class ProxyGate:
         try:
             parts = raw_auth.split(":")
             if len(parts) < 4:
+                if self.threat_shield is not None:
+                    self.threat_shield.record_strike(client_ip, "malformed_auth")
                 return JSONResponse({"error": "Malformed APay authorization"}, status_code=400)
             sig, payer, nonce, amount = parts[0], parts[1], parts[2], parts[3]
         except (ValueError, IndexError):
@@ -341,6 +405,8 @@ class ProxyGate:
 
         # 3. Check and consume replay nonce atomically in O(1)
         if not self.nonce_store.consume(nonce):
+            if self.threat_shield is not None:
+                self.threat_shield.record_strike(client_ip, "replay_attack")
             return JSONResponse(
                 {"error": "Payment nonce already consumed (replay attack detected)"}, status_code=401
             )
@@ -382,10 +448,14 @@ class ProxyGate:
                 recovered_address = AgentWallet.verify_signature(expected_msg, sig)
 
             if recovered_address.lower() != payer.lower():
+                if self.threat_shield is not None:
+                    self.threat_shield.record_strike(client_ip, "invalid_signature")
                 return JSONResponse(
                     {"error": "Invalid cryptographic signature for payer address"}, status_code=401
                 )
         except Exception as e:
+            if self.threat_shield is not None:
+                self.threat_shield.record_strike(client_ip, "signature_exception")
             return JSONResponse({"error": f"Signature verification failed: {e!s}"}, status_code=401)
 
         # 6. Solvency check to prevent Free API Scrape exploit
@@ -468,6 +538,8 @@ def create_proxy_app(
     solvency_validator: BaseSolvencyValidator | None = None,
     session_manager: SessionManager | None = None,
     channel_validator: ChannelReceiverValidator | None = None,
+    ai_bots_only: bool = False,
+    threat_shield: ThreatShield | bool = True,
 ) -> Starlette:
     gate = ProxyGate(
         target_url,
@@ -483,6 +555,8 @@ def create_proxy_app(
         solvency_validator=solvency_validator,
         session_manager=session_manager,
         channel_validator=channel_validator,
+        ai_bots_only=ai_bots_only,
+        threat_shield=threat_shield,
     )
 
     async def catchall(request: Request) -> Response:

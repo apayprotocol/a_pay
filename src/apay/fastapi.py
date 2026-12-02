@@ -23,6 +23,7 @@ from .nonce_store import BaseNonceStore, SlidingWindowNonceStore
 from .relayer import ClaimJournal, ClaimRecord
 from .session import SessionManager
 from .solvency import AllowAllSolvencyValidator, BaseSolvencyValidator
+from .threat_shield import ThreatAssessment, ThreatShield
 from .wallet import (
     DEFAULT_CHAIN_ID,
     DEFAULT_ROUTER_ADDRESS,
@@ -78,6 +79,8 @@ class APayPaywall:
         category: str = "DEVTOOLS",
         description: str | None = None,
         registry_url: str = "https://apayprotocol.org/api/registry",
+        ai_bots_only: bool = False,
+        threat_shield: ThreatShield | bool = True,
     ) -> None:
         self.price_usdc = price_usdc
         self.receiver_wallet = receiver_wallet.lower()
@@ -95,6 +98,13 @@ class APayPaywall:
             chain_id=self.chain_id,
             router_address=self.router_address,
         )
+        self.ai_bots_only = ai_bots_only
+        if isinstance(threat_shield, ThreatShield):
+            self.threat_shield: ThreatShield | None = threat_shield
+        elif threat_shield:
+            self.threat_shield = ThreatShield()
+        else:
+            self.threat_shield = None
 
         domain = target_domain or os.getenv("APAY_PUBLIC_DOMAIN")
         if domain and "localhost" not in domain and "127.0.0.1" not in domain:
@@ -203,6 +213,47 @@ class APayPaywall:
         If unauthenticated or invalid, raises HTTPException(status_code=402, ...).
         If verified, returns VerifiedClaim object.
         """
+        xff = request.headers.get("x-forwarded-for", "")
+        client_ip = (
+            xff.split(",")[0].strip()
+            if xff
+            else (request.client.host if request.client and request.client.host else "unknown")
+        )
+        threat_assessment: ThreatAssessment | None = None
+        if self.threat_shield is not None:
+            threat_assessment = self.threat_shield.inspect_request(
+                method=request.method,
+                path=request.url.path,
+                query=str(request.url.query),
+                headers=request.headers,
+                client_ip=client_ip,
+            )
+            if threat_assessment.action in ("blocked_403", "throttled_429"):
+                incident_id = threat_assessment.event.incident_id if threat_assessment.event else "none"
+                raise HTTPException(
+                    status_code=threat_assessment.status_code,
+                    detail=(
+                        f"APAY_THREAT_CAPTURED: {threat_assessment.category} "
+                        f"[{threat_assessment.severity}] incident={incident_id}"
+                    ),
+                    headers=threat_assessment.to_headers(),
+                )
+            if (
+                self.ai_bots_only
+                and threat_assessment.action == "allow"
+                and not request.headers.get("X-APay-Test")
+            ):
+                return VerifiedClaim(
+                    payer="human-free-access",
+                    receiver=self.receiver_wallet,
+                    amount_base_units="0",
+                    price=0.0,
+                    currency=self.currency,
+                    nonce="human_passthrough",
+                    signature="human_free_access",
+                    timestamp=time.time(),
+                )
+
         auth_header = request.headers.get("Authorization")
 
         # 0. Handle 1-RTT streaming session tokens
@@ -264,6 +315,8 @@ class APayPaywall:
         if not auth_header or not auth_header.startswith("APay "):
             nonce = str(uuid.uuid4())
             challenge_headers = self.get_challenge_headers(nonce)
+            if threat_assessment is not None:
+                challenge_headers.update(threat_assessment.to_headers())
             raise HTTPException(
                 status_code=402,
                 detail="Payment Required: An A-Pay cryptographic micropayment is required to access this endpoint.",
@@ -324,6 +377,8 @@ class APayPaywall:
 
         # 4. Anti-Replay Nonce Check in O(1)
         if not self.nonce_store.consume(nonce):
+            if self.threat_shield is not None:
+                self.threat_shield.record_strike(client_ip, "replay_attack")
             raise HTTPException(
                 status_code=401,
                 detail="Replay attack detected: Nonce has already been consumed.",

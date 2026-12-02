@@ -68,6 +68,79 @@ async function run() {
   }), env, {});
   if (r3.status !== 204) throw new Error('CORS preflight failed');
 
+  // 4. Newly added AI crawlers (DuckAssistBot, Claude-User, Perplexity-User, meta-externalfetcher)
+  for (const botUa of ['DuckAssistBot/1.0', 'Claude-User/1.0', 'Perplexity-User/1.0', 'meta-externalfetcher/1.1']) {
+    const rb = await worker.fetch(new Request('http://localhost/article', {
+      headers: { 'User-Agent': botUa }
+    }), env, {});
+    if (rb.status !== 402) throw new Error(`Expected 402 for ${botUa}, got ${rb.status}`);
+  }
+
+  // 5. Python scraper & spoofed Mozilla/5.0 caught with 402
+  const rPy = await worker.fetch(new Request('http://localhost/article', {
+    headers: { 'User-Agent': 'python-requests/2.31.0' }
+  }), env, {});
+  if (rPy.status !== 402) throw new Error('python-requests was not challenged');
+
+  const rSpoof = await worker.fetch(new Request('http://localhost/article', {
+    headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0', 'Accept': '*/*' }
+  }), env, {});
+  if (rSpoof.status !== 402 || rSpoof.headers.get('X-APay-Threat-Category') !== 'spoofed_browser') {
+    throw new Error('Spoofed Mozilla/5.0 was not captured');
+  }
+
+  // 6. Hacker recon (.env), SQLi & scanner tools auto-captured with 403 + quarantined on 3rd strike
+  const attackerIp = '198.51.100.99';
+  const rEnv = await worker.fetch(new Request('http://localhost/.env', {
+    headers: { 'CF-Connecting-IP': attackerIp, 'User-Agent': 'Mozilla/5.0', 'Accept-Language': 'en-US' }
+  }), env, {});
+  if (rEnv.status !== 403 || rEnv.headers.get('X-APay-Threat-Captured') !== 'true') {
+    throw new Error('Recon /.env was not blocked');
+  }
+  const rSqli = await worker.fetch(new Request('http://localhost/items?id=1%20UNION%20SELECT%201,2', {
+    headers: { 'CF-Connecting-IP': attackerIp, 'User-Agent': 'Mozilla/5.0', 'Accept-Language': 'en-US' }
+  }), env, {});
+  if (rSqli.status !== 403) throw new Error('SQLi payload was not blocked');
+
+  const rSqlmap = await worker.fetch(new Request('http://localhost/', {
+    headers: { 'CF-Connecting-IP': attackerIp, 'User-Agent': 'sqlmap/1.8' }
+  }), env, {});
+  if (rSqlmap.status !== 403) throw new Error('sqlmap scanner was not blocked');
+
+  // 4th request from same attacker IP even with clean browser headers is quarantined!
+  const rQuarantined = await worker.fetch(new Request('http://localhost/home', {
+    headers: {
+      'CF-Connecting-IP': attackerIp,
+      'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) Chrome/131.0.0.0',
+      'Accept-Language': 'en-US',
+      'Accept': 'text/html',
+      'Sec-Fetch-Mode': 'navigate'
+    }
+  }), env, {});
+  if (rQuarantined.status !== 403) throw new Error('Quarantined attacker IP was not blocked');
+
+  // 7. Fake SEO bot (Googlebot UA from non-Google ASN) caught with 402
+  const fakeSeoReq = new Request('http://localhost/article', {
+    headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)' }
+  });
+  Object.defineProperty(fakeSeoReq, 'cf', { value: { asn: 14061, botManagement: { verifiedBot: false } } });
+  const rFakeSeo = await worker.fetch(fakeSeoReq, env, {});
+  if (rFakeSeo.status !== 402 || rFakeSeo.headers.get('X-APay-Threat-Category') !== 'fake_seo_bot') {
+    throw new Error('Fake SEO bot was not captured');
+  }
+
+  // 8. Rate burst flood throttled with 429
+  const burstEnv = { ...env, MAX_UNAUTH_RPM: '10' };
+  const burstIp = '198.51.100.55';
+  let burstStatus = 200;
+  for (let i = 0; i < 12; i++) {
+    const rb = await worker.fetch(new Request('http://localhost/article', {
+      headers: { 'CF-Connecting-IP': burstIp, 'User-Agent': 'GPTBot/1.2' }
+    }), burstEnv, {});
+    burstStatus = rb.status;
+  }
+  if (burstStatus !== 429) throw new Error(`Expected 429 rate_burst, got ${burstStatus}`);
+
   console.log('CLOUDFLARE_WORKER_VERIFIED');
 }
 

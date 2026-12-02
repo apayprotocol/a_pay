@@ -16,8 +16,18 @@ CURRENCY = "USDC"
 # Settlement Rail: "base" (Mainnet) or "base-sepolia" (Testnet)
 NETWORK = "base"
 
-# Set to "true" to only challenge AI scrapers (human browsers browse 100% free)
+# Set to "true" to only challenge AI crawlers, CLI scrapers, and spoofed bots (verified humans browse 100% free)
 MONETIZE_AI_ONLY = "true"
+
+# Adaptive Threat Shield & Anti-Spoof Protection
+THREAT_SHIELD = "true"
+ANTI_SPOOF = "true"
+QUARANTINE_THRESHOLD = "3"
+QUARANTINE_SECONDS = "900"
+MAX_UNAUTH_RPM = "120"
+
+# Optional Webhook URL for real-time hacker/threat capture notifications
+# THREAT_WEBHOOK_URL = "https://your-monitoring-endpoint.example/apay-threats"
 
 # Optional Cloudflare KV Binding for Distributed Nonce Replay Defense
 # [[kv_namespaces]]

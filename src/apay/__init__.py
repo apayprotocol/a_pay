@@ -5,7 +5,7 @@ Universal Micropayment & Economic Layer for Autonomous AI Agents.
 
 from __future__ import annotations
 
-__version__ = "0.1.15"
+__version__ = "0.1.16"
 
 from .burn_engine import AerodromeRoute, BurnEngine, DexSwapParams
 from .channel import ChannelPayerSession, ChannelReceiverValidator, ChannelVoucher
@@ -48,6 +48,7 @@ from .solvency import (
     ResilientRpcSolvencyValidator,
 )
 from .staking import StakeInfo, StakingClient
+from .threat_shield import ThreatAssessment, ThreatEvent, ThreatShield
 from .wallet import (
     DEFAULT_CHAIN_ID,
     DEFAULT_EIP712_NAME,
@@ -106,6 +107,9 @@ __all__ = [
     "StakeInfo",
     "StakingClient",
     "StatelessSessionManager",
+    "ThreatAssessment",
+    "ThreatEvent",
+    "ThreatShield",
     "TtlNonceStore",
     "UnauthorizedError",
     "VerifiedClaim",

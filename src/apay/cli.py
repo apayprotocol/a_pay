@@ -128,6 +128,13 @@ def main() -> None:
     default="DEVTOOLS",
     help="Service category: AI_INFERENCE, FINANCE, SCRAPING, CRYPTO, DEVTOOLS, DATA_FEEDS",
 )
+@click.option(
+    "--ai-bots-only",
+    is_flag=True,
+    default=False,
+    envvar="APAY_AI_BOTS_ONLY",
+    help="Allow human web browsers free while challenging AI bots, scrapers, and spoofed clients.",
+)
 def protect(
     target: str,
     price: float,
@@ -141,6 +148,7 @@ def protect(
     domain: str | None = None,
     name: str | None = None,
     category: str = "DEVTOOLS",
+    ai_bots_only: bool = False,
 ) -> None:
     """🛡️ Protect ANY website or API with an instant 1-command HTTP 402 Paywall."""
     curr_upper = currency.upper()
@@ -194,6 +202,7 @@ def protect(
         currency=curr_upper,
         price_apay=resolved_apay_price,
         nonce_store=nonce_store,
+        ai_bots_only=ai_bots_only,
     )
     uvicorn.run(app, host=host, port=port, log_level="info")
 

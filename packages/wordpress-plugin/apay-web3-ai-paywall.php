@@ -3,7 +3,7 @@
  * Plugin Name:       A-Pay Web3 AI Paywall
  * Plugin URI:        https://apayprotocol.org
  * Description:       Universal HTTP 402 Web3 AI paywall for WordPress & WooCommerce on Base L2. Monetize GPTBot, ClaudeBot, and AI crawlers with micropayments while humans browse 100% free.
- * Version:           0.1.10
+ * Version:           0.1.11
  * Requires at least: 5.8
  * Requires PHP:      7.4
  * Author:            A-Pay Protocol Core Team
@@ -18,7 +18,7 @@ if (!defined('ABSPATH')) {
 }
 
 class APayWordPressPaywall {
-    const VERSION = '0.1.10';
+    const VERSION = '0.1.11';
     const ROUTER_MAINNET = '0x71434344beEF9C44fF3BC95572bEB7bFB8847ec6';
     const ROUTER_SEPOLIA = '0x71434344beEF9C44fF3BC95572bEB7bFB8847ec6';
     const ESCROW_MAINNET = '0xd08c8a337e5339d1c083e06d74a9265956ceea16';
@@ -52,6 +52,101 @@ class APayWordPressPaywall {
     }
 
     /**
+     * Privacy-preserving SHA-256 client IP hash (first 12 hex chars)
+     */
+    private function get_client_ip_hash() {
+        $ip = 'unknown';
+        if (isset($_SERVER['HTTP_CF_CONNECTING_IP'])) {
+            $ip = sanitize_text_field(wp_unslash($_SERVER['HTTP_CF_CONNECTING_IP']));
+        } elseif (isset($_SERVER['REMOTE_ADDR'])) {
+            $ip = sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR']));
+        }
+        return substr(hash('sha256', $ip), 0, 12);
+    }
+
+    /**
+     * Record captured hacker probe, scraper, or AI crawler into bounded 50-event transient feed
+     */
+    private function record_threat_event($category, $severity, $action, $ip_hash, $path, $ua, $signals = array()) {
+        $incident_id = 'thr_' . bin2hex(random_bytes(6));
+        $log = get_transient('apay_threat_capture_log');
+        if (!is_array($log)) {
+            $log = array();
+        }
+        array_unshift($log, array(
+            'incident_id' => $incident_id,
+            'category' => sanitize_text_field((string) $category),
+            'severity' => sanitize_text_field((string) $severity),
+            'action' => sanitize_text_field((string) $action),
+            'ip_hash' => sanitize_text_field((string) $ip_hash),
+            'path' => substr(sanitize_text_field((string) $path), 0, 160),
+            'ua' => substr(sanitize_text_field((string) $ua), 0, 120),
+            'signals' => array_map('sanitize_text_field', (array) $signals),
+            'timestamp' => time(),
+        ));
+        if (count($log) > 50) {
+            $log = array_slice($log, 0, 50);
+        }
+        set_transient('apay_threat_capture_log', $log, 86400 * 7);
+
+        $stats = get_option('apay_threat_stats', array('blocked_threats' => 0, 'monetized_bots' => 0, 'spoofed_caught' => 0));
+        if (!is_array($stats)) {
+            $stats = array('blocked_threats' => 0, 'monetized_bots' => 0, 'spoofed_caught' => 0);
+        }
+        if ($action === 'blocked_403' || $action === 'throttled_429') {
+            $stats['blocked_threats'] = intval($stats['blocked_threats'] ?? 0) + 1;
+        } elseif ($category === 'spoofed_browser' || $category === 'fake_seo_bot') {
+            $stats['spoofed_caught'] = intval($stats['spoofed_caught'] ?? 0) + 1;
+        } else {
+            $stats['monetized_bots'] = intval($stats['monetized_bots'] ?? 0) + 1;
+        }
+        update_option('apay_threat_stats', $stats, false);
+
+        return $incident_id;
+    }
+
+    /**
+     * Increment strike counter and quarantine repeat attackers for 15 minutes
+     */
+    private function record_attack_strike($ip_hash) {
+        $strike_key = 'apay_strikes_' . $ip_hash;
+        $strikes = intval(get_transient($strike_key)) + 1;
+        set_transient($strike_key, $strikes, 900);
+        if ($strikes >= 3) {
+            set_transient('apay_quarantine_' . $ip_hash, time() + 900, 900);
+        }
+        return $strikes;
+    }
+
+    /**
+     * Emit standardized HTTP 403/429 threat capture JSON response
+     */
+    private function emit_threat_blocked($status_code, $category, $severity, $incident_id, $signals) {
+        if (function_exists('status_header')) {
+            status_header($status_code);
+        } else {
+            header('HTTP/1.1 ' . intval($status_code) . ($status_code === 429 ? ' Too Many Requests' : ' Forbidden'));
+        }
+        header('Content-Type: application/json; charset=utf-8');
+        header('X-APay-Protocol: A-Pay/' . self::VERSION);
+        header('X-APay-Threat-Captured: true');
+        header('X-APay-Incident-Id: ' . $incident_id);
+        header('X-APay-Threat-Category: ' . $category);
+        header('X-APay-Threat-Action: ' . ($status_code === 429 ? 'throttled_429' : 'blocked_403'));
+        echo wp_json_encode(array( // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- JSON API error payload.
+            'status' => intval($status_code),
+            'error' => 'Threat Captured by A-Pay Adaptive Shield',
+            'event' => 'APAY_THREAT_CAPTURED',
+            'incident_id' => $incident_id,
+            'category' => $category,
+            'severity' => $severity,
+            'signals' => $signals,
+            'protocol' => 'A-Pay Protocol (https://apayprotocol.org)',
+        ));
+        exit;
+    }
+
+    /**
      * Intercept incoming requests at WordPress init
      */
     public function intercept_request() {
@@ -61,9 +156,11 @@ class APayWordPressPaywall {
         }
 
         // Auto-responder for Domain Verification & Escrow Claim
+        $req_uri = '';
+        $req_path = '/';
         if (isset($_SERVER['REQUEST_URI'])) {
             $req_uri = sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI']));
-            $req_path = wp_parse_url($req_uri, PHP_URL_PATH);
+            $req_path = wp_parse_url($req_uri, PHP_URL_PATH) ?: '/';
             if ($req_path === '/.well-known/apay-claim.txt' || $req_path === '/.apay/status') {
                 header('Content-Type: text/plain; charset=utf-8');
                 header('X-APay-Protocol: A-Pay/' . self::VERSION);
@@ -90,26 +187,121 @@ class APayWordPressPaywall {
             }
         }
 
-        // Whitelist Search Engines for SEO
+        // Retrieve and sanitize Authorization and threat telemetry inputs
+        $auth_header = '';
+        if (isset($_SERVER['HTTP_AUTHORIZATION'])) {
+            $auth_header = sanitize_text_field(wp_unslash($_SERVER['HTTP_AUTHORIZATION']));
+        } elseif (isset($_SERVER['REDIRECT_HTTP_AUTHORIZATION'])) {
+            $auth_header = sanitize_text_field(wp_unslash($_SERVER['REDIRECT_HTTP_AUTHORIZATION']));
+        }
         $ua = isset($_SERVER['HTTP_USER_AGENT']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_USER_AGENT'])) : '';
         $ua_lower = strtolower($ua);
-        $seo_bots = array('googlebot', 'bingbot', 'slurp', 'duckduckbot', 'yandexbot', 'baiduspider');
-        foreach ($seo_bots as $seo) {
-            if (strpos($ua_lower, $seo) !== false) {
-                return; // 100% free crawling for search engines
+        $referer_hdr = isset($_SERVER['HTTP_REFERER']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_REFERER'])) : '';
+        $xff_hdr = isset($_SERVER['HTTP_X_FORWARDED_FOR']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_X_FORWARDED_FOR'])) : '';
+        $query_str = isset($_SERVER['QUERY_STRING']) ? sanitize_text_field(wp_unslash($_SERVER['QUERY_STRING'])) : '';
+        $ip_hash = $this->get_client_ip_hash();
+        $req_lower = strtolower($req_path);
+        $threat_shield_enabled = get_option('apay_threat_shield', '1') === '1';
+
+        // Layer 1: Hacker, Scanner, Exploit & Quarantine Auto-Capture
+        if ($threat_shield_enabled) {
+            if (get_transient('apay_quarantine_' . $ip_hash)) {
+                $incident_id = $this->record_threat_event('quarantined_ip', 'critical', 'blocked_403', $ip_hash, $req_path, $ua, array('active_quarantine'));
+                $this->emit_threat_blocked(403, 'quarantined_ip', 'critical', $incident_id, array('active_quarantine'));
+            }
+
+            // Header / Auth tampering
+            $tamper_signals = array();
+            if (strlen($auth_header) > 4096) {
+                $tamper_signals[] = 'oversized_authorization';
+            }
+            if (!empty($xff_hdr)) {
+                $hops = array_filter(array_map('trim', explode(',', $xff_hdr)));
+                if (count($hops) > 10 || strpos($xff_hdr, '169.254.169.254') !== false) {
+                    $tamper_signals[] = 'spoofed_proxy_chain';
+                }
+            }
+            if (!empty($tamper_signals)) {
+                $this->record_attack_strike($ip_hash);
+                $incident_id = $this->record_threat_event('auth_tamper', 'high', 'blocked_403', $ip_hash, $req_path, $ua, $tamper_signals);
+                $this->emit_threat_blocked(403, 'auth_tamper', 'high', $incident_id, $tamper_signals);
+            }
+
+            // Attack scanners
+            $scanners = array(
+                'sqlmap', 'nikto', 'nuclei', 'nmap', 'masscan', 'zgrab', 'gobuster',
+                'dirbuster', 'feroxbuster', 'ffuf', 'wfuzz', 'burpsuite', 'acunetix',
+                'nessus', 'openvas', 'wpscan', 'hydra', 'metasploit', 'havij', 'commix',
+                'xsstrike', 'dalfox', 'jaeles'
+            );
+            foreach ($scanners as $sc) {
+                if (strpos($ua_lower, $sc) !== false) {
+                    $this->record_attack_strike($ip_hash);
+                    $signals = array('scanner:' . $sc);
+                    $incident_id = $this->record_threat_event('attack_scanner', 'critical', 'blocked_403', $ip_hash, $req_path, $ua, $signals);
+                    $this->emit_threat_blocked(403, 'attack_scanner', 'critical', $incident_id, $signals);
+                }
+            }
+
+            // Recon paths & exploit payloads
+            $exploit_signals = array();
+            $is_well_known = strpos($req_lower, '/.apay/') === 0 || strpos($req_lower, '/.well-known/') === 0;
+            if (!$is_well_known) {
+                $recon_paths = array(
+                    '/.env', '/.git', '/.svn', '/.hg', '/.ds_store', '/wp-config',
+                    '/phpinfo', '/phpmyadmin', '/adminer', '/etc/passwd', '/etc/shadow',
+                    '/proc/self', '/server-status', '/actuator/env', '/.aws/credentials',
+                    '/id_rsa', '/backup.sql', '/dump.sql', '/cgi-bin/', '/boaform', '/hnap1'
+                );
+                foreach ($recon_paths as $seg) {
+                    if (strpos($req_lower, $seg) !== false) {
+                        $exploit_signals[] = 'recon:' . $seg;
+                        break;
+                    }
+                }
+            }
+
+            $raw_surface = $req_uri . ' ' . $query_str;
+            $decoded_surface = rawurldecode(rawurldecode(str_replace('+', ' ', $raw_surface)));
+            $inspection_blob = strtolower($raw_surface . ' ' . $decoded_surface . ' ' . $ua . ' ' . rawurldecode($ua) . ' ' . $referer_hdr);
+            if (preg_match('/(\.\.\/|\.\.\\\\|%2e%2e|%252e%252e|php:\/\/filter|php:\/\/input|file:\/\/|expect:\/\/|\/etc\/passwd|\/etc\/shadow)/i', $inspection_blob)) {
+                $exploit_signals[] = 'path_traversal_or_lfi';
+            }
+            if (preg_match('/(union\s+(all\s+)?select|information_schema|waitfor\s+delay|pg_sleep|benchmark\s*\(|sleep\s*\(\s*\d|\'\s+or\s+[\'"]?1[\'"]?\s*=\s*[\'"]?1)/i', $inspection_blob)) {
+                $exploit_signals[] = 'sql_injection';
+            }
+            if (preg_match('/(\x3cscript\b|javascript:|onerror\s*=|onload\s*=|\x3csvg\/onload|\$\{jndi:|\$\{env:|\{\{7\*7\}\}|cmd\.exe|\/bin\/sh|\/bin\/bash)/i', $inspection_blob)) {
+                $exploit_signals[] = 'xss_or_rce_probe';
+            }
+
+            if (!empty($exploit_signals)) {
+                $cat = (count($exploit_signals) === 1 && strpos($exploit_signals[0], 'recon:') === 0) ? 'recon_probe' : 'exploit_payload';
+                $this->record_attack_strike($ip_hash);
+                $incident_id = $this->record_threat_event($cat, 'critical', 'blocked_403', $ip_hash, $req_path, $ua, $exploit_signals);
+                $this->emit_threat_blocked(403, $cat, 'critical', $incident_id, $exploit_signals);
+            }
+
+            // Unauthenticated Rate Burst Throttle
+            if (strpos($auth_header, 'APay eip712:') !== 0) {
+                $rpm_key = 'apay_rpm_' . $ip_hash;
+                $rpm_count = intval(get_transient($rpm_key)) + 1;
+                set_transient($rpm_key, $rpm_count, 60);
+                if ($rpm_count > 120) {
+                    $incident_id = $this->record_threat_event('rate_burst', 'high', 'throttled_429', $ip_hash, $req_path, $ua, array('unauthenticated_rate_burst'));
+                    $this->emit_threat_blocked(429, 'rate_burst', 'high', $incident_id, array('unauthenticated_rate_burst'));
+                }
             }
         }
 
-        $human_free = get_option('apay_human_free_access', '1') === '1';
-        $test_header = isset($_SERVER['HTTP_X_APAY_TEST']) ? strtolower(sanitize_text_field(wp_unslash($_SERVER['HTTP_X_APAY_TEST']))) : '';
-        $is_explicit_test = in_array($test_header, array('1', 'true', 'probe'), true);
-
-        // Catalog of automated AI scrapers and LLM training bots
+        // Catalog of automated AI scrapers and LLM training bots (checked before SEO whitelist)
         $ai_bots = array(
-            'gptbot', 'chatgpt-user', 'claudebot', 'claude-web', 'anthropic-ai',
-            'perplexitybot', 'bytespider', 'ccbot', 'google-extended', 'cohere-ai',
-            'diffbot', 'facebookbot', 'omgilibot', 'applebot-extended', 'meta-externalagent',
-            'amazonbot', 'timpibot', 'youbot'
+            'gptbot', 'chatgpt-user', 'oai-searchbot', 'claudebot', 'claude-web', 'claude-user',
+            'anthropic-ai', 'perplexitybot', 'perplexity-user', 'bytespider', 'ccbot', 'google-extended',
+            'googleother', 'gemini-deep-research', 'cohere-ai', 'mistralai-user', 'diffbot',
+            'facebookbot', 'omgilibot', 'omgili', 'imagesiftbot', 'applebot-extended', 'amazonbot',
+            'meta-externalagent', 'meta-externalfetcher', 'duckassistbot', 'timpibot', 'youbot',
+            'petalbot', 'ai2bot', 'friendlycrawler', 'kangaroobot', 'webzio-extended', 'pangubot',
+            'semrushbot-ocob'
         );
 
         $custom_bots = get_option('apay_custom_bots', '');
@@ -119,12 +311,88 @@ class APayWordPressPaywall {
         }
 
         $is_ai_crawler = false;
+        $capture_category = 'human_browser';
+        $capture_signals = array();
+
         foreach ($ai_bots as $bot) {
             if (!empty($bot) && strpos($ua_lower, $bot) !== false) {
                 $is_ai_crawler = true;
+                $capture_category = 'ai_crawler';
+                $capture_signals[] = 'ai_crawler:' . $bot;
                 break;
             }
         }
+
+        // Whitelist Search Engines for SEO (unless impersonation anomalies detected)
+        if (!$is_ai_crawler) {
+            $seo_bots = array('googlebot', 'bingbot', 'slurp', 'duckduckbot', 'yandexbot', 'baiduspider');
+            foreach ($seo_bots as $seo) {
+                if (strpos($ua_lower, $seo) !== false) {
+                    $has_cookie = isset($_SERVER['HTTP_COOKIE']) && !empty(sanitize_text_field(wp_unslash($_SERVER['HTTP_COOKIE'])));
+                    if ($has_cookie) {
+                        $is_ai_crawler = true;
+                        $capture_category = 'fake_seo_bot';
+                        $capture_signals[] = 'impersonated_' . $seo . '_with_cookie';
+                        break;
+                    }
+                    return; // 100% free crawling for verified search engines
+                }
+            }
+        }
+
+        // CLI / Python / Headless Scraper detection
+        if (!$is_ai_crawler) {
+            if (strlen(trim($ua)) < 8) {
+                $is_ai_crawler = true;
+                $capture_category = 'cli_scraper';
+                $capture_signals[] = 'missing_or_short_ua';
+            } else {
+                $cli_scrapers = array(
+                    'python-requests', 'python-urllib', 'python-httpx', 'aiohttp', 'pycurl', 'scrapy',
+                    'mechanize', 'beautifulsoup', 'curl/', 'wget/', 'httpie', 'node-fetch', 'undici',
+                    'axios/', 'got/', 'superagent', 'go-http-client', 'reqwest/', 'java/',
+                    'apache-httpclient', 'okhttp', 'guzzlehttp', 'libwww-perl', 'lwp-trivial',
+                    'powershell', 'invoke-webrequest', 'headlesschrome', 'playwright', 'puppeteer',
+                    'selenium', 'phantomjs', 'webdriver'
+                );
+                foreach ($cli_scrapers as $cli) {
+                    if (strpos($ua_lower, $cli) !== false) {
+                        $is_ai_crawler = true;
+                        $capture_category = 'cli_scraper';
+                        $capture_signals[] = 'cli_scraper:' . $cli;
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Anti-Spoof Browser Anomaly check (catches Python/Go scripts spoofing Mozilla/5.0)
+        $anti_spoof = get_option('apay_anti_spoof', '1') === '1';
+        if (!$is_ai_crawler && $anti_spoof && strpos($ua_lower, 'mozilla/5.0') !== false) {
+            $accept_lang = isset($_SERVER['HTTP_ACCEPT_LANGUAGE']) ? trim(sanitize_text_field(wp_unslash($_SERVER['HTTP_ACCEPT_LANGUAGE']))) : '';
+            $accept_hdr = isset($_SERVER['HTTP_ACCEPT']) ? strtolower(sanitize_text_field(wp_unslash($_SERVER['HTTP_ACCEPT']))) : '';
+            $has_sec_fetch = isset($_SERVER['HTTP_SEC_FETCH_MODE']) || isset($_SERVER['HTTP_SEC_FETCH_SITE']) || isset($_SERVER['HTTP_SEC_FETCH_DEST']);
+            $claims_modern_browser = false;
+            foreach (array('chrome/', 'edg/', 'firefox/', 'crios/', 'fxios/') as $tok) {
+                if (strpos($ua_lower, $tok) !== false) {
+                    $claims_modern_browser = true;
+                    break;
+                }
+            }
+            if (empty($accept_lang)) {
+                $is_ai_crawler = true;
+                $capture_category = 'spoofed_browser';
+                $capture_signals[] = 'missing_accept_language';
+            } elseif ($claims_modern_browser && !$has_sec_fetch && strpos($accept_hdr, 'text/html') === false) {
+                $is_ai_crawler = true;
+                $capture_category = 'spoofed_browser';
+                $capture_signals[] = 'missing_sec_fetch_context';
+            }
+        }
+
+        $human_free = get_option('apay_human_free_access', '1') === '1';
+        $test_header = isset($_SERVER['HTTP_X_APAY_TEST']) ? strtolower(sanitize_text_field(wp_unslash($_SERVER['HTTP_X_APAY_TEST']))) : '';
+        $is_explicit_test = in_array($test_header, array('1', 'true', 'probe'), true);
 
         // Normal human visitors on browsers pass through 100% free!
         if ($human_free && !$is_ai_crawler && !$is_explicit_test) {
@@ -149,19 +417,14 @@ class APayWordPressPaywall {
         $amount_base_apay = sprintf('%.0f', round($price_apay * 1e18));
         $amount_base_units = $currency === 'APAY' ? $amount_base_apay : $amount_base_usdc;
 
-        // Retrieve and sanitize Authorization header
-        $auth_header = '';
-        if (isset($_SERVER['HTTP_AUTHORIZATION'])) {
-            $auth_header = sanitize_text_field(wp_unslash($_SERVER['HTTP_AUTHORIZATION']));
-        } elseif (isset($_SERVER['REDIRECT_HTTP_AUTHORIZATION'])) {
-            $auth_header = sanitize_text_field(wp_unslash($_SERVER['REDIRECT_HTTP_AUTHORIZATION']));
-        }
-
         // Challenge with HTTP 402 if unauthenticated or missing APay prefix
         if (strpos($auth_header, 'APay eip712:') !== 0) {
             $nonce = bin2hex(random_bytes(16));
             // Register server-issued nonce with 10-minute validity
             set_transient('apay_issued_nonce_' . $nonce, time(), 600);
+            $incident_id = $is_ai_crawler
+                ? $this->record_threat_event($capture_category, 'medium', 'challenge_402', $ip_hash, $req_path, $ua, $capture_signals)
+                : '';
 
             if (function_exists('status_header')) {
                 status_header(402);
@@ -179,9 +442,14 @@ class APayWordPressPaywall {
             header('X-APay-Currency: ' . $currency);
             header('X-APay-Router: ' . $router);
             header('X-APay-Network: ' . $network);
+            header('X-APay-Threat-Captured: ' . ($is_ai_crawler ? 'true' : 'false'));
+            header('X-APay-Threat-Category: ' . $capture_category);
+            if (!empty($incident_id)) {
+                header('X-APay-Incident-Id: ' . $incident_id);
+            }
             header('Access-Control-Allow-Origin: *');
             header('Access-Control-Allow-Headers: Authorization, Content-Type, X-APay-Test');
-            header('Access-Control-Expose-Headers: X-APay-Protocol, X-APay-Receiver, X-APay-Amount, X-APay-Nonce, X-APay-Currency, X-APay-Router, X-APay-Network, X-APay-Amount-USDC, X-APay-Amount-APAY, X-APay-Domain-Escrow, X-APay-Claim-Portal');
+            header('Access-Control-Expose-Headers: X-APay-Protocol, X-APay-Receiver, X-APay-Amount, X-APay-Nonce, X-APay-Currency, X-APay-Router, X-APay-Network, X-APay-Amount-USDC, X-APay-Amount-APAY, X-APay-Domain-Escrow, X-APay-Claim-Portal, X-APay-Threat-Captured, X-APay-Threat-Category');
 
             if ($is_domain_escrow) {
                 header('X-APay-Domain-Escrow: ' . $site_domain);
@@ -324,6 +592,7 @@ class APayWordPressPaywall {
         $issued_key = 'apay_issued_nonce_' . $nonce;
         $is_valid_challenge = get_transient($issued_key);
         if (!$is_valid_challenge) {
+            $this->record_attack_strike($ip_hash);
             if (function_exists('status_header')) {
                 status_header(401);
             } else {
@@ -338,6 +607,7 @@ class APayWordPressPaywall {
         // Anti-replay defense: ensure nonce has not already been consumed
         $consumed_key = 'apay_consumed_' . substr(hash('sha256', $nonce), 0, 20);
         if (get_transient($consumed_key)) {
+            $this->record_attack_strike($ip_hash);
             if (function_exists('status_header')) {
                 status_header(401);
             } else {
@@ -464,6 +734,16 @@ class APayWordPressPaywall {
             'default' => 'base',
         ));
         register_setting('apay_settings_group', 'apay_human_free_access', array(
+            'type' => 'string',
+            'sanitize_callback' => 'sanitize_text_field',
+            'default' => '1',
+        ));
+        register_setting('apay_settings_group', 'apay_threat_shield', array(
+            'type' => 'string',
+            'sanitize_callback' => 'sanitize_text_field',
+            'default' => '1',
+        ));
+        register_setting('apay_settings_group', 'apay_anti_spoof', array(
             'type' => 'string',
             'sanitize_callback' => 'sanitize_text_field',
             'default' => '1',
@@ -1147,6 +1427,24 @@ JS;
                         </td>
                     </tr>
                     <tr valign="top">
+                        <th scope="row"><?php echo esc_html__('Adaptive Threat Shield (Auto-Capture)', 'apay-web3-ai-paywall'); ?></th>
+                        <td>
+                            <label>
+                                <input type="checkbox" name="apay_threat_shield" value="1" <?php checked(get_option('apay_threat_shield', '1'), '1'); ?> />
+                                <?php echo esc_html__('Automatically capture, block (HTTP 403/429), and quarantine SQLi, XSS, .env/.git recon, scanner tools (sqlmap/nuclei), and burst floods', 'apay-web3-ai-paywall'); ?>
+                            </label>
+                        </td>
+                    </tr>
+                    <tr valign="top">
+                        <th scope="row"><?php echo esc_html__('Anti-Spoof Mozilla/5.0 Guard', 'apay-web3-ai-paywall'); ?></th>
+                        <td>
+                            <label>
+                                <input type="checkbox" name="apay_anti_spoof" value="1" <?php checked(get_option('apay_anti_spoof', '1'), '1'); ?> />
+                                <?php echo esc_html__('Detect and challenge Python/CLI scripts spoofing Mozilla/5.0 or SEO User-Agents without real browser headers', 'apay-web3-ai-paywall'); ?>
+                            </label>
+                        </td>
+                    </tr>
+                    <tr valign="top">
                         <th scope="row"><?php echo esc_html__('Custom AI Bot User-Agents', 'apay-web3-ai-paywall'); ?></th>
                         <td>
                             <input type="text" name="apay_custom_bots" value="<?php echo esc_attr(get_option('apay_custom_bots', '')); ?>" class="large-text" placeholder="e.g. customcrawler, mybot" />
@@ -1246,6 +1544,81 @@ JS;
                     <?php endif; ?>
                 </div>
             </div>
+
+            <?php
+            if (isset($_POST['apay_clear_threat_log']) && check_admin_referer('apay_clear_threat_log_action', 'apay_clear_threat_log_nonce')) {
+                delete_transient('apay_threat_capture_log');
+            }
+            $threat_log = get_transient('apay_threat_capture_log');
+            if (!is_array($threat_log)) {
+                $threat_log = array();
+            }
+            $threat_stats = get_option('apay_threat_stats', array('blocked_threats' => 0, 'monetized_bots' => 0, 'spoofed_caught' => 0));
+            if (!is_array($threat_stats)) {
+                $threat_stats = array('blocked_threats' => 0, 'monetized_bots' => 0, 'spoofed_caught' => 0);
+            }
+            ?>
+            <hr style="margin: 30px 0 20px 0; border: 0; border-top: 1px solid #cbd5e1;" />
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+                <div>
+                    <h2 style="margin: 0;"><?php echo esc_html__('🛡️ A-Pay Autonomous Threat & Bot Capture Feed', 'apay-web3-ai-paywall'); ?></h2>
+                    <p style="margin: 4px 0 0 0; color: #64748b; font-size: 13px;">
+                        <?php echo esc_html__('Real-time audit of hacker exploit attempts blocked, spoofed Mozilla/5.0 scripts caught, and AI crawlers challenged with HTTP 402.', 'apay-web3-ai-paywall'); ?>
+                    </p>
+                </div>
+                <form method="post" action="">
+                    <?php wp_nonce_field('apay_clear_threat_log_action', 'apay_clear_threat_log_nonce'); ?>
+                    <button type="submit" name="apay_clear_threat_log" value="1" class="button button-secondary">
+                        <?php echo esc_html__('Clear Capture Log', 'apay-web3-ai-paywall'); ?>
+                    </button>
+                </form>
+            </div>
+
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin: 14px 0;">
+                <div style="background: #fff1f2; border: 1px solid #fecdd3; border-radius: 8px; padding: 12px 16px;">
+                    <div style="font-size: 11px; color: #9f1239; font-weight: 700; text-transform: uppercase;"><?php echo esc_html__('Hacker Probes Blocked', 'apay-web3-ai-paywall'); ?></div>
+                    <div style="font-size: 22px; font-weight: 800; color: #be123c;"><?php echo esc_html((string) intval($threat_stats['blocked_threats'] ?? 0)); ?></div>
+                </div>
+                <div style="background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: 12px 16px;">
+                    <div style="font-size: 11px; color: #92400e; font-weight: 700; text-transform: uppercase;"><?php echo esc_html__('Spoofed Scripts Caught', 'apay-web3-ai-paywall'); ?></div>
+                    <div style="font-size: 22px; font-weight: 800; color: #b45309;"><?php echo esc_html((string) intval($threat_stats['spoofed_caught'] ?? 0)); ?></div>
+                </div>
+                <div style="background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; padding: 12px 16px;">
+                    <div style="font-size: 11px; color: #1e40af; font-weight: 700; text-transform: uppercase;"><?php echo esc_html__('Bots & Scrapers Charged', 'apay-web3-ai-paywall'); ?></div>
+                    <div style="font-size: 22px; font-weight: 800; color: #1d4ed8;"><?php echo esc_html((string) intval($threat_stats['monetized_bots'] ?? 0)); ?></div>
+                </div>
+            </div>
+
+            <?php if (empty($threat_log)) : ?>
+                <p style="font-size: 13px; color: #64748b; background: #f8fafc; padding: 12px 16px; border: 1px solid #e2e8f0; border-radius: 6px;">
+                    <?php echo esc_html__('No automated threats, spoofers, or AI scrapers captured yet. A-Pay Adaptive Shield is actively monitoring all incoming requests.', 'apay-web3-ai-paywall'); ?>
+                </p>
+            <?php else : ?>
+                <table class="widefat striped" style="margin-top: 10px;">
+                    <thead>
+                        <tr>
+                            <th><?php echo esc_html__('Incident ID', 'apay-web3-ai-paywall'); ?></th>
+                            <th><?php echo esc_html__('Category', 'apay-web3-ai-paywall'); ?></th>
+                            <th><?php echo esc_html__('Action', 'apay-web3-ai-paywall'); ?></th>
+                            <th><?php echo esc_html__('IP Hash', 'apay-web3-ai-paywall'); ?></th>
+                            <th><?php echo esc_html__('Target Path', 'apay-web3-ai-paywall'); ?></th>
+                            <th><?php echo esc_html__('User-Agent', 'apay-web3-ai-paywall'); ?></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <?php foreach (array_slice($threat_log, 0, 20) as $evt) : ?>
+                            <tr>
+                                <td><code><?php echo esc_html((string) ($evt['incident_id'] ?? '')); ?></code></td>
+                                <td><strong><?php echo esc_html((string) ($evt['category'] ?? '')); ?></strong></td>
+                                <td><code><?php echo esc_html((string) ($evt['action'] ?? '')); ?></code></td>
+                                <td><code><?php echo esc_html((string) ($evt['ip_hash'] ?? '')); ?></code></td>
+                                <td><code><?php echo esc_html((string) ($evt['path'] ?? '')); ?></code></td>
+                                <td style="max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"><?php echo esc_html((string) ($evt['ua'] ?? '')); ?></td>
+                            </tr>
+                        <?php endforeach; ?>
+                    </tbody>
+                </table>
+            <?php endif; ?>
         </div>
         <?php
     }

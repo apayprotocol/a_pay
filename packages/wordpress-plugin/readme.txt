@@ -4,7 +4,7 @@ Tags: ai-paywall, web3, monetization, gptbot, micropayments
 Requires at least: 5.8
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.1.10
+Stable tag: 0.1.11
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -53,7 +53,7 @@ No. Regular human visitors browsing with desktop or mobile browsers are complete
 No. Googlebot, Bingbot, DuckDuckBot, and verified search engine crawlers are automatically whitelisted so your SEO rankings and search previews remain unaffected.
 
 = Which AI bots are challenged with HTTP 402? =
-By default, the plugin identifies: `gptbot`, `chatgpt-user`, `claudebot`, `claude-web`, `anthropic-ai`, `perplexitybot`, `bytespider`, `ccbot`, `google-extended`, `cohere-ai`, `diffbot`, `facebookbot`, `omgilibot`, `applebot-extended`, `meta-externalagent`, `amazonbot`, `timpibot`, and `youbot`. You can also add custom bot user-agents in Settings.
+By default, the plugin identifies 35+ AI crawlers (including `gptbot`, `chatgpt-user`, `oai-searchbot`, `claudebot`, `claude-user`, `anthropic-ai`, `perplexitybot`, `perplexity-user`, `bytespider`, `ccbot`, `google-extended`, `cohere-ai`, `diffbot`, `facebookbot`, `omgilibot`, `applebot-extended`, `meta-externalagent`, `meta-externalfetcher`, `amazonbot`, `duckassistbot`, `timpibot`, `youbot`), CLI/Python scrapers (`python-requests`, `httpx`, `aiohttp`, `scrapy`, `curl`, `wget`), and spoofed `Mozilla/5.0` scripts. It also automatically captures and blocks hacker exploit attempts (`sqlmap`, `nikto`, `nuclei`, SQLi, XSS, `.env`/`.git` recon, path traversal) with HTTP 403 and auto-quarantine. You can also add custom bot user-agents in Settings.
 
 = Do I need a credit card or bank account? =
 No. Micropayments settle directly to your non-custodial EVM wallet address on Base L2.
@@ -67,6 +67,12 @@ Yes! You can use the [apay_button amount="10" title="My eBook"] shortcode on any
 2. Live HTTP 402 Machine-to-Machine payment challenge received by automated AI bots.
 
 == Changelog ==
+
+= 0.1.11 =
+* Added Adaptive Threat Shield & Anti-Spoof Engine to automatically capture hacker exploit probes (SQLi, XSS, path traversal, .env/.git recon, scanner tools) with HTTP 403 and 15-minute repeat-attacker auto-quarantine.
+* Expanded AI crawler catalog to 35+ agents (added DuckAssistBot, Claude-User, Perplexity-User, Meta-ExternalFetcher, OAI-SearchBot, MistralAI-User, AI2Bot).
+* Added CLI/Python/headless scraper detection (python-requests, httpx, aiohttp, scrapy, curl, wget, playwright, puppeteer, selenium) and Mozilla/5.0 header anomaly anti-spoof guard.
+* Added real-time Autonomous Threat & Bot Capture Feed (bounded 50-event audit log) in WordPress Admin Settings.
 
 = 0.1.10 =
 * Confirmed compatibility with WordPress 7.2 and PHP 8.6.
