@@ -1945,6 +1945,36 @@ async function main() {
 		},
 	);
 
+	await runStep(
+		"GET /api/threat-rules serves canonical Auto-Sync Threat & Bot Rules feed",
+		async () => {
+			const res = await fetch(`${BASE_URL}/api/threat-rules`);
+			assert(res.status === 200, `Expected status 200, got ${res.status}`);
+			const data = await res.json();
+			assert(data.protocol === "A-Pay", "Expected protocol A-Pay");
+			assert(
+				Array.isArray(data.ai_crawlers) &&
+					data.ai_crawlers.includes("duckassistbot") &&
+					data.ai_crawlers.includes("grokbot"),
+				"Expected expanded AI crawlers list",
+			);
+			assert(
+				Array.isArray(data.cli_scrapers) &&
+					data.cli_scrapers.includes("python-requests"),
+				"Expected CLI scrapers list",
+			);
+			assert(
+				Array.isArray(data.attack_scanners) &&
+					data.attack_scanners.includes("sqlmap"),
+				"Expected attack scanners list",
+			);
+			assert(
+				res.headers.get("x-apay-rules-version") === data.version,
+				"Expected matching X-APay-Rules-Version header",
+			);
+		},
+	);
+
 	console.log(
 		"\n========================================================================",
 	);

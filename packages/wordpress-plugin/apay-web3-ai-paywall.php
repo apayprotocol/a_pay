@@ -3,7 +3,7 @@
  * Plugin Name:       A-Pay Web3 AI Paywall
  * Plugin URI:        https://apayprotocol.org
  * Description:       Universal HTTP 402 Web3 AI paywall for WordPress & WooCommerce on Base L2. Monetize GPTBot, ClaudeBot, and AI crawlers with micropayments while humans browse 100% free.
- * Version:           0.1.11
+ * Version:           0.1.12
  * Requires at least: 5.8
  * Requires PHP:      7.4
  * Author:            A-Pay Protocol Core Team
@@ -18,7 +18,7 @@ if (!defined('ABSPATH')) {
 }
 
 class APayWordPressPaywall {
-    const VERSION = '0.1.11';
+    const VERSION = '0.1.12';
     const ROUTER_MAINNET = '0x71434344beEF9C44fF3BC95572bEB7bFB8847ec6';
     const ROUTER_SEPOLIA = '0x71434344beEF9C44fF3BC95572bEB7bFB8847ec6';
     const ESCROW_MAINNET = '0xd08c8a337e5339d1c083e06d74a9265956ceea16';
@@ -30,6 +30,8 @@ class APayWordPressPaywall {
         add_action('init', array($this, 'intercept_request'), 1);
         add_action('admin_menu', array($this, 'register_admin_menu'));
         add_action('admin_init', array($this, 'register_settings'));
+        add_action('admin_init', array($this, 'maybe_sync_remote_rules'));
+        add_action('apay_sync_rules_cron', array($this, 'sync_remote_rules_now'));
         add_action('update_option_apay_receiver_wallet', array($this, 'sync_registry_on_save'), 10, 2);
         add_action('add_option_apay_receiver_wallet', array($this, 'sync_registry_on_save'), 10, 2);
         add_filter('plugin_action_links_' . plugin_basename(__FILE__), array($this, 'add_settings_link'));
@@ -147,6 +149,108 @@ class APayWordPressPaywall {
     }
 
     /**
+     * Sync latest Threat & Bot Rules from apayprotocol.org/api/threat-rules (non-blocking for frontend visitors)
+     */
+    public function maybe_sync_remote_rules() {
+        if (get_option('apay_auto_sync_rules', '1') !== '1') {
+            return;
+        }
+        if (get_transient('apay_rules_sync_lock')) {
+            return;
+        }
+        set_transient('apay_rules_sync_lock', 1, 21600); // 6-hour throttle
+        $this->sync_remote_rules_now();
+    }
+
+    public function sync_remote_rules_now() {
+        if (!function_exists('wp_remote_get') || !function_exists('wp_remote_retrieve_response_code')) {
+            return false;
+        }
+        $resp = wp_remote_get('https://apayprotocol.org/api/threat-rules', array(
+            'timeout' => 3,
+            'headers' => array('Accept' => 'application/json'),
+        ));
+        if (is_wp_error($resp) || wp_remote_retrieve_response_code($resp) !== 200) {
+            return false;
+        }
+        $data = json_decode(wp_remote_retrieve_body($resp), true);
+        if (!is_array($data) || empty($data['ai_crawlers']) || !is_array($data['ai_crawlers'])) {
+            return false;
+        }
+        $sanitize_list = function ($arr) {
+            $out = array();
+            if (!is_array($arr)) {
+                return $out;
+            }
+            foreach (array_slice($arr, 0, 250) as $item) {
+                if (is_string($item) && trim($item) !== '') {
+                    $out[] = sanitize_text_field(strtolower(trim($item)));
+                }
+            }
+            return array_values(array_unique($out));
+        };
+        $clean = array(
+            'version' => sanitize_text_field((string) ($data['version'] ?? 'remote')),
+            'ai_crawlers' => $sanitize_list($data['ai_crawlers']),
+            'cli_scrapers' => $sanitize_list($data['cli_scrapers'] ?? array()),
+            'attack_scanners' => $sanitize_list($data['attack_scanners'] ?? array()),
+            'recon_paths' => $sanitize_list($data['recon_paths'] ?? array()),
+        );
+        set_transient('apay_remote_threat_rules', $clean, 86400);
+        return true;
+    }
+
+    /**
+     * Merge cached remote rules (if enabled) with built-in baseline rules
+     */
+    private function get_effective_rules() {
+        $defaults = array(
+            'ai_crawlers' => array(
+                'gptbot', 'chatgpt-user', 'oai-searchbot', 'claudebot', 'claude-web', 'claude-user',
+                'anthropic-ai', 'perplexitybot', 'perplexity-user', 'bytespider', 'ccbot', 'google-extended',
+                'googleother', 'gemini-deep-research', 'cohere-ai', 'mistralai-user', 'diffbot',
+                'facebookbot', 'omgilibot', 'omgili', 'imagesiftbot', 'applebot-extended', 'amazonbot',
+                'meta-externalagent', 'meta-externalfetcher', 'duckassistbot', 'timpibot', 'youbot',
+                'petalbot', 'ai2bot', 'friendlycrawler', 'kangaroobot', 'webzio-extended', 'pangubot',
+                'semrushbot-ocob', 'grokbot', 'deepseekbot'
+            ),
+            'cli_scrapers' => array(
+                'python-requests', 'python-urllib', 'python-httpx', 'aiohttp', 'pycurl', 'scrapy',
+                'mechanize', 'beautifulsoup', 'curl/', 'wget/', 'httpie', 'node-fetch', 'undici',
+                'axios/', 'got/', 'superagent', 'go-http-client', 'reqwest/', 'java/',
+                'apache-httpclient', 'okhttp', 'guzzlehttp', 'libwww-perl', 'lwp-trivial',
+                'powershell', 'invoke-webrequest', 'headlesschrome', 'playwright', 'puppeteer',
+                'selenium', 'phantomjs', 'webdriver', 'curl_cffi', 'cloudscraper'
+            ),
+            'attack_scanners' => array(
+                'sqlmap', 'nikto', 'nuclei', 'nmap', 'masscan', 'zgrab', 'gobuster',
+                'dirbuster', 'feroxbuster', 'ffuf', 'wfuzz', 'burpsuite', 'acunetix',
+                'nessus', 'openvas', 'wpscan', 'hydra', 'metasploit', 'havij', 'commix',
+                'xsstrike', 'dalfox', 'jaeles'
+            ),
+            'recon_paths' => array(
+                '/.env', '/.git', '/.svn', '/.hg', '/.ds_store', '/wp-config',
+                '/phpinfo', '/phpmyadmin', '/adminer', '/etc/passwd', '/etc/shadow',
+                '/proc/self', '/server-status', '/actuator/env', '/.aws/credentials',
+                '/id_rsa', '/backup.sql', '/dump.sql', '/cgi-bin/', '/boaform', '/hnap1'
+            ),
+        );
+        if (get_option('apay_auto_sync_rules', '1') !== '1') {
+            return $defaults;
+        }
+        $remote = get_transient('apay_remote_threat_rules');
+        if (!is_array($remote)) {
+            return $defaults;
+        }
+        foreach (array('ai_crawlers', 'cli_scrapers', 'attack_scanners', 'recon_paths') as $k) {
+            if (!empty($remote[$k]) && is_array($remote[$k])) {
+                $defaults[$k] = array_values(array_unique(array_merge($defaults[$k], $remote[$k])));
+            }
+        }
+        return $defaults;
+    }
+
+    /**
      * Intercept incoming requests at WordPress init
      */
     public function intercept_request() {
@@ -202,6 +306,7 @@ class APayWordPressPaywall {
         $ip_hash = $this->get_client_ip_hash();
         $req_lower = strtolower($req_path);
         $threat_shield_enabled = get_option('apay_threat_shield', '1') === '1';
+        $effective_rules = $this->get_effective_rules();
 
         // Layer 1: Hacker, Scanner, Exploit & Quarantine Auto-Capture
         if ($threat_shield_enabled) {
@@ -228,13 +333,7 @@ class APayWordPressPaywall {
             }
 
             // Attack scanners
-            $scanners = array(
-                'sqlmap', 'nikto', 'nuclei', 'nmap', 'masscan', 'zgrab', 'gobuster',
-                'dirbuster', 'feroxbuster', 'ffuf', 'wfuzz', 'burpsuite', 'acunetix',
-                'nessus', 'openvas', 'wpscan', 'hydra', 'metasploit', 'havij', 'commix',
-                'xsstrike', 'dalfox', 'jaeles'
-            );
-            foreach ($scanners as $sc) {
+            foreach ($effective_rules['attack_scanners'] as $sc) {
                 if (strpos($ua_lower, $sc) !== false) {
                     $this->record_attack_strike($ip_hash);
                     $signals = array('scanner:' . $sc);
@@ -247,13 +346,7 @@ class APayWordPressPaywall {
             $exploit_signals = array();
             $is_well_known = strpos($req_lower, '/.apay/') === 0 || strpos($req_lower, '/.well-known/') === 0;
             if (!$is_well_known) {
-                $recon_paths = array(
-                    '/.env', '/.git', '/.svn', '/.hg', '/.ds_store', '/wp-config',
-                    '/phpinfo', '/phpmyadmin', '/adminer', '/etc/passwd', '/etc/shadow',
-                    '/proc/self', '/server-status', '/actuator/env', '/.aws/credentials',
-                    '/id_rsa', '/backup.sql', '/dump.sql', '/cgi-bin/', '/boaform', '/hnap1'
-                );
-                foreach ($recon_paths as $seg) {
+                foreach ($effective_rules['recon_paths'] as $seg) {
                     if (strpos($req_lower, $seg) !== false) {
                         $exploit_signals[] = 'recon:' . $seg;
                         break;
@@ -294,15 +387,7 @@ class APayWordPressPaywall {
         }
 
         // Catalog of automated AI scrapers and LLM training bots (checked before SEO whitelist)
-        $ai_bots = array(
-            'gptbot', 'chatgpt-user', 'oai-searchbot', 'claudebot', 'claude-web', 'claude-user',
-            'anthropic-ai', 'perplexitybot', 'perplexity-user', 'bytespider', 'ccbot', 'google-extended',
-            'googleother', 'gemini-deep-research', 'cohere-ai', 'mistralai-user', 'diffbot',
-            'facebookbot', 'omgilibot', 'omgili', 'imagesiftbot', 'applebot-extended', 'amazonbot',
-            'meta-externalagent', 'meta-externalfetcher', 'duckassistbot', 'timpibot', 'youbot',
-            'petalbot', 'ai2bot', 'friendlycrawler', 'kangaroobot', 'webzio-extended', 'pangubot',
-            'semrushbot-ocob'
-        );
+        $ai_bots = $effective_rules['ai_crawlers'];
 
         $custom_bots = get_option('apay_custom_bots', '');
         if (is_string($custom_bots) && !empty($custom_bots)) {
@@ -347,15 +432,7 @@ class APayWordPressPaywall {
                 $capture_category = 'cli_scraper';
                 $capture_signals[] = 'missing_or_short_ua';
             } else {
-                $cli_scrapers = array(
-                    'python-requests', 'python-urllib', 'python-httpx', 'aiohttp', 'pycurl', 'scrapy',
-                    'mechanize', 'beautifulsoup', 'curl/', 'wget/', 'httpie', 'node-fetch', 'undici',
-                    'axios/', 'got/', 'superagent', 'go-http-client', 'reqwest/', 'java/',
-                    'apache-httpclient', 'okhttp', 'guzzlehttp', 'libwww-perl', 'lwp-trivial',
-                    'powershell', 'invoke-webrequest', 'headlesschrome', 'playwright', 'puppeteer',
-                    'selenium', 'phantomjs', 'webdriver'
-                );
-                foreach ($cli_scrapers as $cli) {
+                foreach ($effective_rules['cli_scrapers'] as $cli) {
                     if (strpos($ua_lower, $cli) !== false) {
                         $is_ai_crawler = true;
                         $capture_category = 'cli_scraper';
@@ -744,6 +821,11 @@ class APayWordPressPaywall {
             'default' => '1',
         ));
         register_setting('apay_settings_group', 'apay_anti_spoof', array(
+            'type' => 'string',
+            'sanitize_callback' => 'sanitize_text_field',
+            'default' => '1',
+        ));
+        register_setting('apay_settings_group', 'apay_auto_sync_rules', array(
             'type' => 'string',
             'sanitize_callback' => 'sanitize_text_field',
             'default' => '1',
@@ -1441,6 +1523,15 @@ JS;
                             <label>
                                 <input type="checkbox" name="apay_anti_spoof" value="1" <?php checked(get_option('apay_anti_spoof', '1'), '1'); ?> />
                                 <?php echo esc_html__('Detect and challenge Python/CLI scripts spoofing Mozilla/5.0 or SEO User-Agents without real browser headers', 'apay-web3-ai-paywall'); ?>
+                            </label>
+                        </td>
+                    </tr>
+                    <tr valign="top">
+                        <th scope="row"><?php echo esc_html__('Auto-Sync Threat Rules', 'apay-web3-ai-paywall'); ?></th>
+                        <td>
+                            <label>
+                                <input type="checkbox" name="apay_auto_sync_rules" value="1" <?php checked(get_option('apay_auto_sync_rules', '1'), '1'); ?> />
+                                <?php echo esc_html__('Automatically sync new AI bot, scraper, and exploit signatures from apayprotocol.org/api/threat-rules every 6 hours', 'apay-web3-ai-paywall'); ?>
                             </label>
                         </td>
                     </tr>

@@ -141,6 +141,49 @@ async function run() {
   }
   if (burstStatus !== 429) throw new Error(`Expected 429 rate_burst, got ${burstStatus}`);
 
+  // 9. Zero-redeploy Auto-Sync Rules test via local HTTP rules feed
+  const http = await import('node:http');
+  const feedServer = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      version: '2026.12.03-remote-test',
+      ttl_seconds: 3600,
+      ai_crawlers: ['gptbot', 'brandnew-ai-bot'],
+      cli_scrapers: ['python-requests'],
+      attack_scanners: ['sqlmap', 'evil-new-scanner'],
+      recon_paths: ['/.env'],
+      seo_whitelist: ['googlebot'],
+      seo_asns: { googlebot: [15169] },
+    }));
+  });
+  await new Promise((resolve) => feedServer.listen(0, '127.0.0.1', resolve));
+  const feedPort = feedServer.address().port;
+  const syncEnv = { ...env, RULES_FEED_URL: `http://127.0.0.1:${feedPort}/api/threat-rules` };
+
+  try {
+    const rStatusSync = await worker.fetch(new Request('http://localhost/.apay/status'), syncEnv, {});
+    const statusJson = await rStatusSync.json();
+    if (statusJson.rules_source !== 'remote_feed' || statusJson.rules_version !== '2026.12.03-remote-test') {
+      throw new Error(`Auto-sync status mismatch: ${JSON.stringify(statusJson)}`);
+    }
+
+    const rNewBot = await worker.fetch(new Request('http://localhost/article', {
+      headers: { 'User-Agent': 'BrandNew-AI-Bot/1.0' }
+    }), syncEnv, {});
+    if (rNewBot.status !== 402 || rNewBot.headers.get('X-APay-Rules-Version') !== '2026.12.03-remote-test') {
+      throw new Error(`Brand-new remote AI bot was not auto-challenged: ${rNewBot.status}`);
+    }
+
+    const rNewScanner = await worker.fetch(new Request('http://localhost/article', {
+      headers: { 'User-Agent': 'Evil-New-Scanner/2.0', 'CF-Connecting-IP': '198.51.100.123' }
+    }), syncEnv, {});
+    if (rNewScanner.status !== 403) {
+      throw new Error(`Brand-new remote scanner was not auto-blocked: ${rNewScanner.status}`);
+    }
+  } finally {
+    feedServer.close();
+  }
+
   console.log('CLOUDFLARE_WORKER_VERIFIED');
 }
 

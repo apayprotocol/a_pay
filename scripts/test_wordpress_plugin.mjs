@@ -51,8 +51,8 @@ test("Requires at least, Tested up to, and Stable tag headers", () => {
 		"Tested up to must be 7.2",
 	);
 	assert(
-		readmeContent.includes("Stable tag: 0.1.11"),
-		"Stable tag must be 0.1.11",
+		readmeContent.includes("Stable tag: 0.1.12"),
+		"Stable tag must be 0.1.12",
 	);
 	assert(
 		readmeContent.includes("License: GPLv2 or later"),
@@ -354,14 +354,14 @@ console.log(
 	"\n🛡️ Section 4b: WordPress 7.2, PHP 8.6 & Plugin Check (PCP) Compliance",
 );
 
-test("Plugin version matches Stable tag 0.1.11", () => {
+test("Plugin version matches Stable tag 0.1.12", () => {
 	assert(
-		phpContent.includes("Version:           0.1.11"),
-		"Plugin header Version must be 0.1.11",
+		phpContent.includes("Version:           0.1.12"),
+		"Plugin header Version must be 0.1.12",
 	);
 	assert(
-		phpContent.includes("const VERSION = '0.1.11';"),
-		"Class VERSION constant must be 0.1.11",
+		phpContent.includes("const VERSION = '0.1.12';"),
+		"Class VERSION constant must be 0.1.12",
 	);
 });
 
@@ -431,6 +431,7 @@ test("Adaptive Threat Shield, Anti-Spoof, CLI Scrapers & Quarantine Engine prese
 		"apay_threat_shield",
 		"apay_anti_spoof",
 		"apay_threat_capture_log",
+		"apay_auto_sync_rules",
 		"APAY_THREAT_CAPTURED",
 	]) {
 		assert(phpContent.includes(sig), `Missing threat shield signature: ${sig}`);

@@ -57,6 +57,8 @@ AI_CRAWLER_USER_AGENTS: tuple[str, ...] = (
     "webzio-extended",
     "pangubot",
     "semrushbot-ocob",
+    "grokbot",
+    "deepseekbot",
 )
 
 CLI_SCRAPER_USER_AGENTS: tuple[str, ...] = (
@@ -92,6 +94,8 @@ CLI_SCRAPER_USER_AGENTS: tuple[str, ...] = (
     "selenium",
     "phantomjs",
     "webdriver",
+    "curl_cffi",
+    "cloudscraper",
 )
 
 ATTACK_SCANNER_USER_AGENTS: tuple[str, ...] = (

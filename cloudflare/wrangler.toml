@@ -19,9 +19,11 @@ NETWORK = "base"
 # Set to "true" to only challenge AI crawlers, CLI scrapers, and spoofed bots (verified humans browse 100% free)
 MONETIZE_AI_ONLY = "true"
 
-# Adaptive Threat Shield & Anti-Spoof Protection
+# Adaptive Threat Shield, Anti-Spoof & Zero-Redeploy Auto-Sync Rules
 THREAT_SHIELD = "true"
 ANTI_SPOOF = "true"
+AUTO_SYNC_RULES = "true"
+RULES_FEED_URL = "https://apayprotocol.org/api/threat-rules"
 QUARANTINE_THRESHOLD = "3"
 QUARANTINE_SECONDS = "900"
 MAX_UNAUTH_RPM = "120"

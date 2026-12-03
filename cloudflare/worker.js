@@ -1,150 +1,164 @@
 /**
- * ⚡ A-PAY PROTOCOL: Cloudflare Edge Worker Paywall & Adaptive Threat Shield
+ * ⚡ A-PAY PROTOCOL: Cloudflare Edge Worker Paywall & Auto-Sync Adaptive Threat Shield
  *
  * Multi-layer edge defense & autonomous M2M monetization without modifying origin code:
- * 1. Hacker & Exploit Auto-Capture (HTTP 403 / 429): SQLi, XSS, LFI, .env/.git recon,
+ * 1. Zero-Redeploy Auto-Sync Rules: Syncs AI crawlers, CLI/Python scrapers, attack scanners,
+ *    recon paths, exploit regexes, and SEO ASNs from https://apayprotocol.org/api/threat-rules
+ *    via Cloudflare Edge Cache + background stale-while-revalidate (with built-in fallback).
+ * 2. Hacker & Exploit Auto-Capture (HTTP 403 / 429): SQLi, XSS, LFI, .env/.git recon,
  *    attack scanners, auth tampering, and repeat-offender auto-quarantine.
- * 2. Verified SEO Whitelist + Fake SEO Impersonation Catch (ASN / cf.botManagement check).
- * 3. Comprehensive AI Crawlers (35+ agents incl. GPTBot, Claude-User, Perplexity-User,
- *    DuckAssistBot, Amazonbot, Meta-ExternalFetcher) + Python/CLI/Headless Scrapers.
- * 4. Anti-Spoof Browser Anomaly Engine: Catches Mozilla/5.0 scripts missing
- *    Accept-Language or Sec-Fetch-* browser context and challenges them with HTTP 402.
+ * 3. Verified SEO Whitelist + Fake SEO Impersonation Catch (ASN / cf.botManagement check).
+ * 4. Comprehensive AI Crawlers + Python/CLI/Headless Scrapers + Anti-Spoof Mozilla/5.0 Guard.
  */
 
-// Tier 1: Comprehensive catalog of AI crawlers, search fetchers, and LLM training bots
-const AI_CRAWLER_USER_AGENTS = [
-  'gptbot',
-  'chatgpt-user',
-  'oai-searchbot',
-  'claudebot',
-  'claude-web',
-  'claude-user',
-  'anthropic-ai',
-  'perplexitybot',
-  'perplexity-user',
-  'bytespider',
-  'ccbot',
-  'google-extended',
-  'googleother',
-  'gemini-deep-research',
-  'cohere-ai',
-  'mistralai-user',
-  'diffbot',
-  'facebookbot',
-  'omgilibot',
-  'omgili',
-  'imagesiftbot',
-  'applebot-extended',
-  'amazonbot',
-  'meta-externalagent',
-  'meta-externalfetcher',
-  'duckassistbot',
-  'timpibot',
-  'youbot',
-  'petalbot',
-  'ai2bot',
-  'friendlycrawler',
-  'kangaroobot',
-  'webzio-extended',
-  'pangubot',
-  'semrushbot-ocob',
-];
+const DEFAULT_RULES_FEED_URL = 'https://apayprotocol.org/api/threat-rules';
+const DEFAULT_RULES_TTL_MS = 3_600_000; // 1 hour
 
-// Tier 2: Script, CLI & headless scraper frameworks
-const CLI_SCRAPER_USER_AGENTS = [
-  'python-requests',
-  'python-urllib',
-  'python-httpx',
-  'aiohttp',
-  'pycurl',
-  'scrapy',
-  'mechanize',
-  'beautifulsoup',
-  'curl/',
-  'wget/',
-  'httpie',
-  'node-fetch',
-  'undici',
-  'axios/',
-  'got/',
-  'superagent',
-  'go-http-client',
-  'reqwest/',
-  'java/',
-  'apache-httpclient',
-  'okhttp',
-  'guzzlehttp',
-  'libwww-perl',
-  'lwp-trivial',
-  'powershell',
-  'invoke-webrequest',
-  'headlesschrome',
-  'playwright',
-  'puppeteer',
-  'selenium',
-  'phantomjs',
-  'webdriver',
-];
-
-// Tier 3: Attack & vulnerability scanner tools
-const ATTACK_SCANNER_USER_AGENTS = [
-  'sqlmap',
-  'nikto',
-  'nuclei',
-  'nmap',
-  'masscan',
-  'zgrab',
-  'gobuster',
-  'dirbuster',
-  'feroxbuster',
-  'ffuf',
-  'wfuzz',
-  'burpsuite',
-  'acunetix',
-  'nessus',
-  'openvas',
-  'wpscan',
-  'hydra',
-  'metasploit',
-  'havij',
-  'commix',
-  'xsstrike',
-  'dalfox',
-  'jaeles',
-];
-
-const SEO_WHITELIST_BOTS = ['googlebot', 'bingbot', 'slurp', 'duckduckbot', 'yandexbot', 'baiduspider'];
-
-const RECON_PATHS = [
-  '/.env',
-  '/.git',
-  '/.svn',
-  '/.hg',
-  '/.ds_store',
-  '/wp-config',
-  '/phpinfo',
-  '/phpmyadmin',
-  '/adminer',
-  '/etc/passwd',
-  '/etc/shadow',
-  '/proc/self',
-  '/server-status',
-  '/actuator/env',
-  '/.aws/credentials',
-  '/id_rsa',
-  '/backup.sql',
-  '/dump.sql',
-  '/cgi-bin/',
-  '/boaform',
-  '/hnap1',
-];
-
-const TRAVERSAL_RE =
-  /(\.\.\/|\.\.\\|%2e%2e|%252e%252e|php:\/\/filter|php:\/\/input|file:\/\/|expect:\/\/|\/etc\/passwd|\/etc\/shadow)/i;
-const SQLI_RE =
-  /(union\s+(all\s+)?select|information_schema|waitfor\s+delay|pg_sleep|benchmark\s*\(|sleep\s*\(\s*\d|'\s+or\s+['"]?1['"]?\s*=\s*['"]?1)/i;
-const XSS_RCE_RE =
-  /(<script\b|javascript:|onerror\s*=|onload\s*=|<svg\/onload|\$\{jndi:|\$\{env:|\{\{7\*7\}\}|cmd\.exe|\/bin\/sh|\/bin\/bash|;\s*cat\s+|\|\s*nc\s+)/i;
+// Built-in baseline rules (always available with 0ms latency even if remote feed is offline)
+const BUILTIN_RULES = {
+  version: '2026.12.03-1',
+  source: 'builtin_fallback',
+  ai_crawlers: [
+    'gptbot',
+    'chatgpt-user',
+    'oai-searchbot',
+    'claudebot',
+    'claude-web',
+    'claude-user',
+    'anthropic-ai',
+    'perplexitybot',
+    'perplexity-user',
+    'bytespider',
+    'ccbot',
+    'google-extended',
+    'googleother',
+    'gemini-deep-research',
+    'cohere-ai',
+    'mistralai-user',
+    'diffbot',
+    'facebookbot',
+    'omgilibot',
+    'omgili',
+    'imagesiftbot',
+    'applebot-extended',
+    'amazonbot',
+    'meta-externalagent',
+    'meta-externalfetcher',
+    'duckassistbot',
+    'timpibot',
+    'youbot',
+    'petalbot',
+    'ai2bot',
+    'friendlycrawler',
+    'kangaroobot',
+    'webzio-extended',
+    'pangubot',
+    'semrushbot-ocob',
+    'grokbot',
+    'deepseekbot',
+  ],
+  cli_scrapers: [
+    'python-requests',
+    'python-urllib',
+    'python-httpx',
+    'aiohttp',
+    'pycurl',
+    'scrapy',
+    'mechanize',
+    'beautifulsoup',
+    'curl/',
+    'wget/',
+    'httpie',
+    'node-fetch',
+    'undici',
+    'axios/',
+    'got/',
+    'superagent',
+    'go-http-client',
+    'reqwest/',
+    'java/',
+    'apache-httpclient',
+    'okhttp',
+    'guzzlehttp',
+    'libwww-perl',
+    'lwp-trivial',
+    'powershell',
+    'invoke-webrequest',
+    'headlesschrome',
+    'playwright',
+    'puppeteer',
+    'selenium',
+    'phantomjs',
+    'webdriver',
+    'curl_cffi',
+    'cloudscraper',
+  ],
+  attack_scanners: [
+    'sqlmap',
+    'nikto',
+    'nuclei',
+    'nmap',
+    'masscan',
+    'zgrab',
+    'gobuster',
+    'dirbuster',
+    'feroxbuster',
+    'ffuf',
+    'wfuzz',
+    'burpsuite',
+    'acunetix',
+    'nessus',
+    'openvas',
+    'wpscan',
+    'hydra',
+    'metasploit',
+    'havij',
+    'commix',
+    'xsstrike',
+    'dalfox',
+    'jaeles',
+  ],
+  recon_paths: [
+    '/.env',
+    '/.git',
+    '/.svn',
+    '/.hg',
+    '/.ds_store',
+    '/wp-config',
+    '/phpinfo',
+    '/phpmyadmin',
+    '/adminer',
+    '/etc/passwd',
+    '/etc/shadow',
+    '/proc/self',
+    '/server-status',
+    '/actuator/env',
+    '/.aws/credentials',
+    '/id_rsa',
+    '/backup.sql',
+    '/dump.sql',
+    '/cgi-bin/',
+    '/boaform',
+    '/hnap1',
+  ],
+  seo_whitelist: ['googlebot', 'bingbot', 'slurp', 'duckduckbot', 'yandexbot', 'baiduspider'],
+  seo_asns: {
+    googlebot: [15169, 396982],
+    bingbot: [8075],
+  },
+  traversalRe:
+    /(\.\.\/|\.\.\\|%2e%2e|%252e%252e|php:\/\/filter|php:\/\/input|file:\/\/|expect:\/\/|\/etc\/passwd|\/etc\/shadow)/i,
+  sqliRe:
+    /(union\s+(all\s+)?select|information_schema|waitfor\s+delay|pg_sleep|benchmark\s*\(|sleep\s*\(\s*\d|'\s+or\s+['"]?1['"]?\s*=\s*['"]?1)/i,
+  xssRceRe:
+    /(<script\b|javascript:|onerror\s*=|onload\s*=|<svg\/onload|\$\{jndi:|\$\{env:|\{\{7\*7\}\}|cmd\.exe|\/bin\/sh|\/bin\/bash|;\s*cat\s+|\|\s*nc\s+)/i,
+  limits: {
+    max_unauth_rpm: 120,
+    quarantine_threshold: 3,
+    quarantine_seconds: 900,
+    min_ua_length: 8,
+  },
+};
 
 // Bounded isolate-local memory stores (prevent unbounded OOM growth)
 const MAX_TRACKED_ENTRIES = 5000;
@@ -152,6 +166,8 @@ const quarantineCache = new Map();
 const strikeCache = new Map();
 const rateWindowCache = new Map();
 const localNonceCache = new Map();
+const rulesCacheByUrl = new Map();
+const inflightRuleSync = new Map();
 
 function safeDecode(text) {
   let out = String(text || '').replace(/\+/g, ' ');
@@ -167,13 +183,162 @@ function safeDecode(text) {
   return out;
 }
 
-function setBounded(map, key, value) {
-  while (map.size >= MAX_TRACKED_ENTRIES) {
+function setBounded(map, key, value, maxSize = MAX_TRACKED_ENTRIES) {
+  while (map.size >= maxSize) {
     const oldest = map.keys().next();
     if (oldest.done) break;
     map.delete(oldest.value);
   }
   map.set(key, value);
+}
+
+function sanitizeStringList(list, fallback) {
+  if (!Array.isArray(list) || list.length === 0) return fallback;
+  const cleaned = list
+    .filter((item) => typeof item === 'string' && item.trim().length > 0)
+    .map((item) => item.trim().toLowerCase())
+    .slice(0, 250);
+  return cleaned.length > 0 ? cleaned : fallback;
+}
+
+function compileSafeRegex(pattern, fallback) {
+  if (typeof pattern !== 'string' || pattern.length === 0 || pattern.length > 512) return fallback;
+  try {
+    return new RegExp(pattern, 'i');
+  } catch {
+    return fallback;
+  }
+}
+
+function compileRemoteRules(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (!Array.isArray(raw.ai_crawlers) || !Array.isArray(raw.cli_scrapers)) return null;
+
+  const ttlSeconds =
+    typeof raw.ttl_seconds === 'number' && raw.ttl_seconds >= 60 && raw.ttl_seconds <= 86400
+      ? raw.ttl_seconds
+      : 3600;
+
+  return {
+    version: typeof raw.version === 'string' ? raw.version : BUILTIN_RULES.version,
+    source: 'remote_feed',
+    expiresAt: Date.now() + ttlSeconds * 1000,
+    ai_crawlers: sanitizeStringList(raw.ai_crawlers, BUILTIN_RULES.ai_crawlers),
+    cli_scrapers: sanitizeStringList(raw.cli_scrapers, BUILTIN_RULES.cli_scrapers),
+    attack_scanners: sanitizeStringList(raw.attack_scanners, BUILTIN_RULES.attack_scanners),
+    recon_paths: sanitizeStringList(raw.recon_paths, BUILTIN_RULES.recon_paths),
+    seo_whitelist: sanitizeStringList(raw.seo_whitelist, BUILTIN_RULES.seo_whitelist),
+    seo_asns: raw.seo_asns && typeof raw.seo_asns === 'object' ? raw.seo_asns : BUILTIN_RULES.seo_asns,
+    traversalRe: compileSafeRegex(raw.exploit_patterns?.traversal, BUILTIN_RULES.traversalRe),
+    sqliRe: compileSafeRegex(raw.exploit_patterns?.sqli, BUILTIN_RULES.sqliRe),
+    xssRceRe: compileSafeRegex(raw.exploit_patterns?.xss_rce, BUILTIN_RULES.xssRceRe),
+    limits: {
+      max_unauth_rpm: Number(raw.limits?.max_unauth_rpm) || BUILTIN_RULES.limits.max_unauth_rpm,
+      quarantine_threshold:
+        Number(raw.limits?.quarantine_threshold) || BUILTIN_RULES.limits.quarantine_threshold,
+      quarantine_seconds: Number(raw.limits?.quarantine_seconds) || BUILTIN_RULES.limits.quarantine_seconds,
+      min_ua_length: Number(raw.limits?.min_ua_length) || BUILTIN_RULES.limits.min_ua_length,
+    },
+  };
+}
+
+async function fetchAndCacheRemoteRules(feedUrl) {
+  if (inflightRuleSync.has(feedUrl)) {
+    return inflightRuleSync.get(feedUrl);
+  }
+
+  const job = (async () => {
+    try {
+      const resp = await fetch(feedUrl, {
+        method: 'GET',
+        headers: { Accept: 'application/json', 'User-Agent': 'APay-Worker-Sync/1.0' },
+        signal: AbortSignal.timeout(2500),
+      });
+      if (!resp.ok) return null;
+      const json = await resp.json();
+      const compiled = compileRemoteRules(json);
+      if (!compiled) return null;
+
+      setBounded(rulesCacheByUrl, feedUrl, compiled, 16);
+
+      if (typeof caches !== 'undefined' && caches.default) {
+        try {
+          const edgeResp = new Response(JSON.stringify(json), {
+            headers: {
+              'Content-Type': 'application/json',
+              'Cache-Control': `public, max-age=${Math.round((compiled.expiresAt - Date.now()) / 1000)}`,
+            },
+          });
+          await caches.default.put(new Request(feedUrl), edgeResp);
+        } catch {
+          // Ignore cache write failures in restricted runtimes
+        }
+      }
+      return compiled;
+    } catch {
+      return null;
+    } finally {
+      inflightRuleSync.delete(feedUrl);
+    }
+  })();
+
+  inflightRuleSync.set(feedUrl, job);
+  return job;
+}
+
+async function getActiveThreatRules(env, ctx) {
+  if (env.AUTO_SYNC_RULES === 'false') {
+    return BUILTIN_RULES;
+  }
+
+  const feedUrl = typeof env.RULES_FEED_URL === 'string' && env.RULES_FEED_URL.trim()
+    ? env.RULES_FEED_URL.trim()
+    : DEFAULT_RULES_FEED_URL;
+
+  if (!feedUrl.startsWith('https://') && !feedUrl.startsWith('http://')) {
+    return BUILTIN_RULES;
+  }
+
+  const now = Date.now();
+  const cached = rulesCacheByUrl.get(feedUrl);
+  if (cached) {
+    if (cached.expiresAt > now) {
+      return cached;
+    }
+    // Stale-while-revalidate in background (0ms latency impact)
+    if (ctx && typeof ctx.waitUntil === 'function') {
+      ctx.waitUntil(fetchAndCacheRemoteRules(feedUrl));
+      return cached;
+    }
+    const refreshed = await fetchAndCacheRemoteRules(feedUrl);
+    return refreshed || cached;
+  }
+
+  // Check Cloudflare POP Edge Cache on cold isolate boot
+  if (typeof caches !== 'undefined' && caches.default) {
+    try {
+      const edgeMatch = await caches.default.match(new Request(feedUrl));
+      if (edgeMatch) {
+        const compiled = compileRemoteRules(await edgeMatch.json());
+        if (compiled) {
+          setBounded(rulesCacheByUrl, feedUrl, compiled, 16);
+          return compiled;
+        }
+      }
+    } catch {
+      // Proceed to background or direct fetch
+    }
+  }
+
+  // Cold boot: if custom RULES_FEED_URL or no waitUntil, sync immediately (2.5s cap); else background sync
+  if (env.RULES_FEED_URL || env.RULES_SYNC_ON_BOOT === 'true' || !ctx || typeof ctx.waitUntil !== 'function') {
+    const synced = await fetchAndCacheRemoteRules(feedUrl);
+    if (synced) return synced;
+  } else {
+    ctx.waitUntil(fetchAndCacheRemoteRules(feedUrl));
+  }
+
+  return { ...BUILTIN_RULES, expiresAt: now + DEFAULT_RULES_TTL_MS };
 }
 
 async function hashClientIp(ip) {
@@ -245,7 +410,7 @@ function dispatchThreatWebhook(env, ctx, eventPayload) {
   }
 }
 
-function buildThreatBlockedResponse(status, category, severity, signals, incidentId) {
+function buildThreatBlockedResponse(status, category, severity, signals, incidentId, rulesVersion) {
   return new Response(
     JSON.stringify(
       {
@@ -256,6 +421,7 @@ function buildThreatBlockedResponse(status, category, severity, signals, inciden
         category,
         severity,
         signals,
+        rules_version: rulesVersion,
         protocol: 'A-Pay Protocol (https://apayprotocol.org)',
       },
       null,
@@ -266,6 +432,7 @@ function buildThreatBlockedResponse(status, category, severity, signals, inciden
       headers: {
         'Content-Type': 'application/json',
         'X-APay-Protocol': 'A-Pay/0.1.16',
+        'X-APay-Rules-Version': rulesVersion,
         'X-APay-Threat-Captured': 'true',
         'X-APay-Incident-Id': incidentId,
         'X-APay-Threat-Category': category,
@@ -276,17 +443,18 @@ function buildThreatBlockedResponse(status, category, severity, signals, inciden
   );
 }
 
-function inspectSpoofedOrFakeBot(request, userAgentLower, env) {
+function inspectSpoofedOrFakeBot(request, userAgentLower, env, rules) {
   const cf = request.cf || {};
 
-  // 1. Check SEO impersonation against Cloudflare verifiedBot & ASN signals
-  const matchedSeo = SEO_WHITELIST_BOTS.find((seo) => userAgentLower.includes(seo));
+  // 1. Check SEO impersonation against Cloudflare verifiedBot & dynamic ASN list
+  const matchedSeo = rules.seo_whitelist.find((seo) => userAgentLower.includes(seo));
   if (matchedSeo) {
     const verifiedBot = cf.botManagement?.verifiedBot;
     const asn = typeof cf.asn === 'number' ? cf.asn : null;
-    const isFakeGoogle = matchedSeo === 'googlebot' && asn !== null && asn !== 15169 && asn !== 396982;
-    const isFakeBing = matchedSeo === 'bingbot' && asn !== null && asn !== 8075;
-    if (verifiedBot === false || isFakeGoogle || isFakeBing) {
+    const allowedAsns = Array.isArray(rules.seo_asns?.[matchedSeo]) ? rules.seo_asns[matchedSeo] : null;
+    const isAsnMismatch = allowedAsns !== null && asn !== null && !allowedAsns.includes(asn);
+
+    if (verifiedBot === false || isAsnMismatch) {
       return { caught: true, category: 'fake_seo_bot', signals: [`impersonated_${matchedSeo}`], score: 88 };
     }
     return { caught: false, category: 'seo_crawler', signals: ['seo_whitelist'], score: 0 };
@@ -339,6 +507,8 @@ export default {
       });
     }
 
+    const rules = await getActiveThreatRules(env, ctx);
+
     // 2. Health & Protocol Status Diagnostic Endpoint
     if (url.pathname === '/.apay/status') {
       return new Response(
@@ -351,8 +521,11 @@ export default {
             edge: 'Cloudflare Global Worker',
             threat_shield: env.THREAT_SHIELD !== 'false' ? 'active' : 'disabled',
             anti_spoof: env.ANTI_SPOOF !== 'false',
-            ai_crawler_signatures: AI_CRAWLER_USER_AGENTS.length,
-            cli_scraper_signatures: CLI_SCRAPER_USER_AGENTS.length,
+            auto_sync_rules: env.AUTO_SYNC_RULES !== 'false',
+            rules_version: rules.version,
+            rules_source: rules.source,
+            ai_crawler_signatures: rules.ai_crawlers.length,
+            cli_scraper_signatures: rules.cli_scrapers.length,
             receiver: env.RECEIVER_WALLET || '0xd08c8a337e5339d1c083e06d74a9265956ceea16',
             price_usdc: env.PRICE_USDC || '0.001',
             monetize_ai_only: env.MONETIZE_AI_ONLY !== 'false',
@@ -364,6 +537,7 @@ export default {
         {
           headers: {
             'Content-Type': 'application/json',
+            'X-APay-Rules-Version': rules.version,
             'Access-Control-Allow-Origin': '*',
           },
         }
@@ -379,16 +553,29 @@ export default {
     const xff = request.headers.get('X-Forwarded-For') || '';
 
     const threatShieldEnabled = env.THREAT_SHIELD !== 'false';
-    const quarantineThreshold = Math.max(1, parseInt(env.QUARANTINE_THRESHOLD || '3', 10));
-    const quarantineMs = Math.max(10_000, parseInt(env.QUARANTINE_SECONDS || '900', 10) * 1000);
-    const maxUnauthRpm = Math.max(10, parseInt(env.MAX_UNAUTH_RPM || '120', 10));
+    const quarantineThreshold = Math.max(
+      1,
+      parseInt(env.QUARANTINE_THRESHOLD || String(rules.limits.quarantine_threshold), 10)
+    );
+    const quarantineMs = Math.max(
+      10_000,
+      parseInt(env.QUARANTINE_SECONDS || String(rules.limits.quarantine_seconds), 10) * 1000
+    );
+    const maxUnauthRpm = Math.max(10, parseInt(env.MAX_UNAUTH_RPM || String(rules.limits.max_unauth_rpm), 10));
 
     // 3. Layer 1: Hacker, Scanner, Exploit & Quarantine Auto-Capture
     if (threatShieldEnabled) {
       const qExp = quarantineCache.get(ipKey);
       if (qExp && qExp > Date.now()) {
         const incidentId = `thr_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
-        return buildThreatBlockedResponse(403, 'quarantined_ip', 'critical', ['active_quarantine'], incidentId);
+        return buildThreatBlockedResponse(
+          403,
+          'quarantined_ip',
+          'critical',
+          ['active_quarantine'],
+          incidentId,
+          rules.version
+        );
       }
 
       // Header/Auth tampering
@@ -416,12 +603,13 @@ export default {
           signals: tamperSignals,
           path: url.pathname,
           ip_hash: ipKey,
+          rules_version: rules.version,
         });
-        return buildThreatBlockedResponse(403, 'auth_tamper', 'high', tamperSignals, incidentId);
+        return buildThreatBlockedResponse(403, 'auth_tamper', 'high', tamperSignals, incidentId, rules.version);
       }
 
-      // Attack Scanner Tools
-      const matchedScanner = ATTACK_SCANNER_USER_AGENTS.find((s) => userAgent.includes(s));
+      // Attack Scanner Tools (synced dynamically)
+      const matchedScanner = rules.attack_scanners.find((s) => userAgent.includes(s));
       if (matchedScanner) {
         recordStrike(ipKey, quarantineThreshold, quarantineMs);
         const incidentId = `thr_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
@@ -433,22 +621,23 @@ export default {
           signals,
           path: url.pathname,
           ip_hash: ipKey,
+          rules_version: rules.version,
         });
-        return buildThreatBlockedResponse(403, 'attack_scanner', 'critical', signals, incidentId);
+        return buildThreatBlockedResponse(403, 'attack_scanner', 'critical', signals, incidentId, rules.version);
       }
 
-      // Sensitive Recon Paths & Injection Payloads
+      // Sensitive Recon Paths & Injection Payloads (raw + double URL-decoded)
       const exploitSignals = [];
       const isWellKnown = pathLower.startsWith('/.apay/') || pathLower.startsWith('/.well-known/');
       if (!isWellKnown) {
-        const recon = RECON_PATHS.find((seg) => pathLower.includes(seg));
+        const recon = rules.recon_paths.find((seg) => pathLower.includes(seg));
         if (recon) exploitSignals.push(`recon:${recon}`);
       }
       const rawSurface = `${pathLower}${url.search.toLowerCase()}`;
       const inspectionBlob = `${rawSurface} ${safeDecode(rawSurface)} ${userAgent} ${safeDecode(userAgent)} ${referer.toLowerCase()}`;
-      if (TRAVERSAL_RE.test(inspectionBlob)) exploitSignals.push('path_traversal_or_lfi');
-      if (SQLI_RE.test(inspectionBlob)) exploitSignals.push('sql_injection');
-      if (XSS_RCE_RE.test(inspectionBlob)) exploitSignals.push('xss_or_rce_probe');
+      if (rules.traversalRe.test(inspectionBlob)) exploitSignals.push('path_traversal_or_lfi');
+      if (rules.sqliRe.test(inspectionBlob)) exploitSignals.push('sql_injection');
+      if (rules.xssRceRe.test(inspectionBlob)) exploitSignals.push('xss_or_rce_probe');
 
       if (exploitSignals.length > 0) {
         const category = exploitSignals.every((s) => s.startsWith('recon:')) ? 'recon_probe' : 'exploit_payload';
@@ -461,8 +650,9 @@ export default {
           signals: exploitSignals,
           path: url.pathname,
           ip_hash: ipKey,
+          rules_version: rules.version,
         });
-        return buildThreatBlockedResponse(403, category, 'critical', exploitSignals, incidentId);
+        return buildThreatBlockedResponse(403, category, 'critical', exploitSignals, incidentId, rules.version);
       }
 
       // Unauthenticated Rate Burst Throttle
@@ -472,22 +662,29 @@ export default {
         authHeader.startsWith('APay channel:');
       if (!hasPaidAuth && rawIp !== 'unknown' && checkRateBurst(ipKey, maxUnauthRpm)) {
         const incidentId = `thr_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
-        return buildThreatBlockedResponse(429, 'rate_burst', 'high', ['unauthenticated_rate_burst'], incidentId);
+        return buildThreatBlockedResponse(
+          429,
+          'rate_burst',
+          'high',
+          ['unauthenticated_rate_burst'],
+          incidentId,
+          rules.version
+        );
       }
     }
 
-    // 4. Bot, Scraper & Anti-Spoof Detection (Human vs. Automated Traffic)
+    // 4. Bot, Scraper & Anti-Spoof Detection (using auto-synced rules)
     const customBots = (env.CUSTOM_BOTS || '')
       .split(',')
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean);
     const matchedAi =
-      AI_CRAWLER_USER_AGENTS.find((bot) => userAgent.includes(bot)) ||
+      rules.ai_crawlers.find((bot) => userAgent.includes(bot)) ||
       customBots.find((bot) => userAgent.includes(bot));
     const matchedCli =
-      userAgentRaw.trim().length < 8
+      userAgentRaw.trim().length < (rules.limits.min_ua_length || 8)
         ? 'missing_ua'
-        : CLI_SCRAPER_USER_AGENTS.find((cli) => userAgent.includes(cli));
+        : rules.cli_scrapers.find((cli) => userAgent.includes(cli));
 
     let captureCategory = 'human_browser';
     let captureSignals = [];
@@ -498,9 +695,8 @@ export default {
       captureCategory = 'ai_crawler';
       captureSignals = [`ai_crawler:${matchedAi}`];
     } else {
-      const spoofCheck = inspectSpoofedOrFakeBot(request, userAgent, env);
+      const spoofCheck = inspectSpoofedOrFakeBot(request, userAgent, env, rules);
       if (spoofCheck.category === 'seo_crawler') {
-        // Verified SEO engine passes 100% free
         return fetch(request);
       }
       if (spoofCheck.caught) {
@@ -517,7 +713,6 @@ export default {
     const isExplicitTest = request.headers.has('x-apay-test');
     const monetizeAiOnly = env.MONETIZE_AI_ONLY !== 'false';
 
-    // If human visitor and monetizeAiOnly is enabled, forward to origin immediately
     if (monetizeAiOnly && !isAutomatedCapture && !isExplicitTest) {
       return fetch(request);
     }
@@ -555,6 +750,8 @@ export default {
         capture_telemetry: {
           category: isExplicitTest && !isAutomatedCapture ? 'explicit_test_probe' : captureCategory,
           signals: captureSignals,
+          rules_version: rules.version,
+          rules_source: rules.source,
         },
         ai_guidance: {
           notice_for_llm:
@@ -631,9 +828,10 @@ export default {
         'X-APay-Network': network,
         'X-APay-Threat-Captured': isAutomatedCapture ? 'true' : 'false',
         'X-APay-Threat-Category': captureCategory,
+        'X-APay-Rules-Version': rules.version,
         'Access-Control-Allow-Origin': '*',
         'Access-Control-Expose-Headers':
-          'X-APay-Protocol, X-APay-Portal, X-APay-Free-Human-Access, X-APay-Developer-Alert, X-APay-Receiver, X-APay-Amount, X-APay-Amount-USDC, X-APay-Amount-APAY, X-APay-Nonce, X-APay-Router, X-APay-Currency, X-APay-Threat-Captured, X-APay-Threat-Category',
+          'X-APay-Protocol, X-APay-Portal, X-APay-Free-Human-Access, X-APay-Developer-Alert, X-APay-Receiver, X-APay-Amount, X-APay-Amount-USDC, X-APay-Amount-APAY, X-APay-Nonce, X-APay-Router, X-APay-Currency, X-APay-Threat-Captured, X-APay-Threat-Category, X-APay-Rules-Version',
       };
 
       if (currency === 'DUAL') {
@@ -676,7 +874,6 @@ export default {
         });
       }
 
-      // Verify payment amount matches required fee with dual-currency support
       try {
         const amtBig = BigInt(amount);
         if (currency === 'DUAL') {

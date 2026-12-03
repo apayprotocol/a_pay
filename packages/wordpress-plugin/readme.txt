@@ -4,7 +4,7 @@ Tags: ai-paywall, web3, monetization, gptbot, micropayments
 Requires at least: 5.8
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.1.11
+Stable tag: 0.1.12
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -67,6 +67,9 @@ Yes! You can use the [apay_button amount="10" title="My eBook"] shortcode on any
 2. Live HTTP 402 Machine-to-Machine payment challenge received by automated AI bots.
 
 == Changelog ==
+
+= 0.1.12 =
+* Added Auto-Sync Threat Rules (`apay_auto_sync_rules`) to automatically fetch new AI crawlers (including GrokBot, DeepSeekBot), CLI scrapers (`curl_cffi`, `cloudscraper`), and attack scanners from `https://apayprotocol.org/api/threat-rules` every 6 hours with zero frontend latency.
 
 = 0.1.11 =
 * Added Adaptive Threat Shield & Anti-Spoof Engine to automatically capture hacker exploit probes (SQLi, XSS, path traversal, .env/.git recon, scanner tools) with HTTP 403 and 15-minute repeat-attacker auto-quarantine.

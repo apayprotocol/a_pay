@@ -46,6 +46,8 @@ export const AI_CRAWLER_USER_AGENTS = [
   'webzio-extended',
   'pangubot',
   'semrushbot-ocob',
+  'grokbot',
+  'deepseekbot',
 ] as const;
 
 export const CLI_SCRAPER_USER_AGENTS = [
@@ -81,6 +83,8 @@ export const CLI_SCRAPER_USER_AGENTS = [
   'selenium',
   'phantomjs',
   'webdriver',
+  'curl_cffi',
+  'cloudscraper',
 ] as const;
 
 export const ATTACK_SCANNER_USER_AGENTS = [
